@@ -1,0 +1,30 @@
+# Environment & secrets
+.env
+.env.*
+
+# Python & virtual environment
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Django
+db.sqlite3
+db.sqlite3-journal
+media/
+staticfiles/
+
+# Test reports & Playwright/Pytest artifacts
+reports/
+test-results/
+playwright-report/
+.pytest_cache/
+*.html
+*.log
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/
