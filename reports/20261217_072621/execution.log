@@ -1,0 +1,131 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.14.10, pytest-9.2.0, pluggy-1.7.0 -- /Users/sprouter/Desktop/sprouter_auttest/venv/bin/python
+cachedir: .pytest_cache
+metadata: {'Python': '3.14.10', 'Platform': 'macOS-13.7.8-x86_64-i386-64bit-Mach-O', 'Packages': {'pytest': '9.2.0', 'pluggy': '1.7.0'}, 'Plugins': {'metadata': '3.1.1', 'html': '4.2.0', 'playwright': '0.10.0', 'django': '4.14.0'}}
+django: version: 5.2.20, settings: config.settings (from env)
+rootdir: /Users/sprouter/Desktop/sprouter_auttest
+configfile: pytest.ini
+plugins: metadata-3.1.1, html-4.2.0, playwright-0.10.0, django-4.14.0
+collecting ... collected 6 items
+
+automation/tests/test_login.py::test_login[chromium-TC01] PASSED
+automation/tests/test_login.py::test_login[chromium-TC02] PASSED
+automation/tests/test_login.py::test_login[chromium-TC03] PASSED
+automation/tests/test_login.py::test_login[chromium-TC04] FAILED
+automation/tests/test_login.py::test_login[chromium-TC05] FAILED
+automation/tests/test_login.py::test_login[chromium-TC06] PASSED
+
+=================================== FAILURES ===================================
+__________________________ test_login[chromium-TC04] ___________________________
+
+page = <Page url='https://web.sprouter.online/login'>
+test_data = {'TEST CASE': 'TC04', 'DESCRIPTION': 'empty email but valid password', 'USERNAME': '', 'PASSWORD': 'Nivi@235', ...}
+
+    @pytest.mark.parametrize(
+        "test_data",
+        login_test_cases,
+        ids=[row["TEST CASE"] for row in login_test_cases]
+    )
+    def test_login(page, test_data):
+    
+        login_page = LoginPage(page)
+    
+        # Open Sprouter login page
+        login_page.open()
+    
+        # Enter data from Google Sheets
+        login_page.login(
+            test_data["USERNAME"],
+            test_data["PASSWORD"]
+        )
+    
+        # Verify expected result
+        expected_message = test_data["EXPECTED MESSAGE"]
+    
+        if expected_message == "REDIRECT TO HOME PAGE":
+            assert "/login" not in page.url
+        else:
+>           assert expected_message.lower() in page.locator("body").inner_text().lower()
+E           AssertionError: assert 'please fill this field' in 'welcome back\nemail or username *\npassword *\nforgot password?\nsign in\ncreate an account\n\nor continue with\n\nby continuing, you agree to our terms of service and privacy policy'
+E            +  where 'please fill this field' = <built-in method lower of str object at 0x116dca670>()
+E            +    where <built-in method lower of str object at 0x116dca670> = 'PLEASE FILL THIS FIELD'.lower
+E            +  and   'welcome back\nemail or username *\npassword *\nforgot password?\nsign in\ncreate an account\n\nor continue with\n\nby continuing, you agree to our terms of service and privacy policy' = <built-in method lower of str object at 0x11b1cd460>()
+E            +    where <built-in method lower of str object at 0x11b1cd460> = 'Welcome back\nEmail or Username *\nPassword *\nForgot password?\nSign In\nCreate an Account\n\nor continue with\n\nBy continuing, you agree to our Terms of Service and Privacy Policy'.lower
+E            +      where 'Welcome back\nEmail or Username *\nPassword *\nForgot password?\nSign In\nCreate an Account\n\nor continue with\n\nBy continuing, you agree to our Terms of Service and Privacy Policy' = inner_text()
+E            +        where inner_text = <Locator frame=<Frame name= url='https://web.sprouter.online/login'> selector='body'>.inner_text
+E            +          where <Locator frame=<Frame name= url='https://web.sprouter.online/login'> selector='body'> = locator('body')
+E            +            where locator = <Page url='https://web.sprouter.online/login'>.locator
+
+automation/tests/test_login.py:36: AssertionError
+__________________________ test_login[chromium-TC05] ___________________________
+
+page = <Page url='https://web.sprouter.online/login'>
+test_data = {'TEST CASE': 'TC05', 'DESCRIPTION': 'valid email but empty password', 'USERNAME': 'niveditha8277@gmail.com', 'PASSWORD': '', ...}
+
+    @pytest.mark.parametrize(
+        "test_data",
+        login_test_cases,
+        ids=[row["TEST CASE"] for row in login_test_cases]
+    )
+    def test_login(page, test_data):
+    
+        login_page = LoginPage(page)
+    
+        # Open Sprouter login page
+        login_page.open()
+    
+        # Enter data from Google Sheets
+        login_page.login(
+            test_data["USERNAME"],
+            test_data["PASSWORD"]
+        )
+    
+        # Verify expected result
+        expected_message = test_data["EXPECTED MESSAGE"]
+    
+        if expected_message == "REDIRECT TO HOME PAGE":
+            assert "/login" not in page.url
+        else:
+>           assert expected_message.lower() in page.locator("body").inner_text().lower()
+E           AssertionError: assert 'please fill this field' in 'welcome back\nemail or username *\npassword *\nforgot password?\nsign in\ncreate an account\n\nor continue with\n\nby continuing, you agree to our terms of service and privacy policy'
+E            +  where 'please fill this field' = <built-in method lower of str object at 0x116dca670>()
+E            +    where <built-in method lower of str object at 0x116dca670> = 'PLEASE FILL THIS FIELD'.lower
+E            +  and   'welcome back\nemail or username *\npassword *\nforgot password?\nsign in\ncreate an account\n\nor continue with\n\nby continuing, you agree to our terms of service and privacy policy' = <built-in method lower of str object at 0x11b1cccf0>()
+E            +    where <built-in method lower of str object at 0x11b1cccf0> = 'Welcome back\nEmail or Username *\nPassword *\nForgot password?\nSign In\nCreate an Account\n\nor continue with\n\nBy continuing, you agree to our Terms of Service and Privacy Policy'.lower
+E            +      where 'Welcome back\nEmail or Username *\nPassword *\nForgot password?\nSign In\nCreate an Account\n\nor continue with\n\nBy continuing, you agree to our Terms of Service and Privacy Policy' = inner_text()
+E            +        where inner_text = <Locator frame=<Frame name= url='https://web.sprouter.online/login'> selector='body'>.inner_text
+E            +          where <Locator frame=<Frame name= url='https://web.sprouter.online/login'> selector='body'> = locator('body')
+E            +            where locator = <Page url='https://web.sprouter.online/login'>.locator
+
+automation/tests/test_login.py:36: AssertionError
+=============================== warnings summary ===============================
+automation/tests/test_login.py::test_login[chromium-TC01]
+  /Users/sprouter/Desktop/sprouter_auttest/venv/lib/python3.14/site-packages/_pytest/fixtures.py:1392: PytestRemovedIn10Warning: Session-scoped fixtures defined as instance methods are deprecated.
+  Instance attributes set in the 'base_url' fixture will NOT be visible to test methods,
+  as each test gets a new instance while the fixture runs only once per class.
+  Use a @classmethod decorator below @pytest.fixture and set attributes on cls instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#class-scoped-fixture-as-instance-method
+    fixturefunc = resolve_fixture_function(fixturedef, request)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+- Generated html report: file:///Users/sprouter/Desktop/sprouter_auttest/reports/20261217_072621/html/report.html -
+=========================== short test summary info ============================
+FAILED automation/tests/test_login.py::test_login[chromium-TC04] - AssertionError: assert 'please fill this field' in 'welcome back\nemail or username *\npassword *\nforgot password?\nsign in\ncreate an account\n\nor continue with\n\nby continuing, you agree to our terms of service and privacy policy'
+ +  where 'please fill this field' = <built-in method lower of str object at 0x116dca670>()
+ +    where <built-in method lower of str object at 0x116dca670> = 'PLEASE FILL THIS FIELD'.lower
+ +  and   'welcome back\nemail or username *\npassword *\nforgot password?\nsign in\ncreate an account\n\nor continue with\n\nby continuing, you agree to our terms of service and privacy policy' = <built-in method lower of str object at 0x11b1cd460>()
+ +    where <built-in method lower of str object at 0x11b1cd460> = 'Welcome back\nEmail or Username *\nPassword *\nForgot password?\nSign In\nCreate an Account\n\nor continue with\n\nBy continuing, you agree to our Terms of Service and Privacy Policy'.lower
+ +      where 'Welcome back\nEmail or Username *\nPassword *\nForgot password?\nSign In\nCreate an Account\n\nor continue with\n\nBy continuing, you agree to our Terms of Service and Privacy Policy' = inner_text()
+ +        where inner_text = <Locator frame=<Frame name= url='https://web.sprouter.online/login'> selector='body'>.inner_text
+ +          where <Locator frame=<Frame name= url='https://web.sprouter.online/login'> selector='body'> = locator('body')
+ +            where locator = <Page url='https://web.sprouter.online/login'>.locator
+FAILED automation/tests/test_login.py::test_login[chromium-TC05] - AssertionError: assert 'please fill this field' in 'welcome back\nemail or username *\npassword *\nforgot password?\nsign in\ncreate an account\n\nor continue with\n\nby continuing, you agree to our terms of service and privacy policy'
+ +  where 'please fill this field' = <built-in method lower of str object at 0x116dca670>()
+ +    where <built-in method lower of str object at 0x116dca670> = 'PLEASE FILL THIS FIELD'.lower
+ +  and   'welcome back\nemail or username *\npassword *\nforgot password?\nsign in\ncreate an account\n\nor continue with\n\nby continuing, you agree to our terms of service and privacy policy' = <built-in method lower of str object at 0x11b1cccf0>()
+ +    where <built-in method lower of str object at 0x11b1cccf0> = 'Welcome back\nEmail or Username *\nPassword *\nForgot password?\nSign In\nCreate an Account\n\nor continue with\n\nBy continuing, you agree to our Terms of Service and Privacy Policy'.lower
+ +      where 'Welcome back\nEmail or Username *\nPassword *\nForgot password?\nSign In\nCreate an Account\n\nor continue with\n\nBy continuing, you agree to our Terms of Service and Privacy Policy' = inner_text()
+ +        where inner_text = <Locator frame=<Frame name= url='https://web.sprouter.online/login'> selector='body'>.inner_text
+ +          where <Locator frame=<Frame name= url='https://web.sprouter.online/login'> selector='body'> = locator('body')
+ +            where locator = <Page url='https://web.sprouter.online/login'>.locator
+=================== 2 failed, 4 passed, 1 warning in 30.85s ====================
