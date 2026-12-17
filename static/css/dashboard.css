@@ -1,3 +1,27 @@
+/* ===== Theme Variables (Matched to web.sprouter.online/login) ===== */
+:root {
+    --brand-navy: #262b77;         /* Primary "Sign In" button color */
+    --brand-navy-hover: #1d2160;   /* Hover state */
+    --brand-purple: #6b21a8;       /* Logo gradient accent */
+    --brand-indigo: #4338ca;       /* Secondary accent / links */
+
+    --bg-page: #f5f5fc;            /* Soft lavender-white page background */
+    --bg-card: #ffffff;            /* Pure white card surface */
+    --bg-subtle: #f3f4f6;          /* Light grey secondary button/input bg */
+    --border-color: #e5e7eb;       /* Clean light border */
+
+    --text-main: #111827;          /* Crisp dark text */
+    --text-muted: #6b7280;         /* Muted helper text */
+
+    --danger: #dc2626;
+    --danger-soft: #fef2f2;
+    --danger-border: #fecaca;
+
+    --radius-lg: 16px;
+    --radius-md: 10px;
+    --radius-sm: 8px;
+    --shadow-card: 0 4px 24px rgba(38, 43, 119, 0.06);
+}
 
 * {
     margin: 0;
@@ -6,91 +30,285 @@
 }
 
 body {
-    font-family: Arial, sans-serif;
-    background: #f4f6f9;
-    color: #222;
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    min-height: 100vh;
+    background:
+        radial-gradient(circle at 18% 20%, rgba(196, 132, 252, 0.12), transparent 28%),
+        linear-gradient(120deg, #f7f5ff 0%, var(--bg-page) 52%, #eaf0ff 100%);
+    color: var(--text-main);
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
 }
 
 .container {
-    width: 90%;
+    width: 92%;
     max-width: 1100px;
-    margin: 50px auto;
+    margin: 40px auto;
 }
 
+/* ===== Header with Sprouter Logo ===== */
 header {
-    background: #1e293b;
-    color: white;
-    padding: 30px;
-    border-radius: 10px;
-    margin-bottom: 35px;
+    background: var(--bg-card);
+    color: var(--text-main);
+    padding: 24px 30px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-color);
+    box-shadow: var(--shadow-card);
+    margin-bottom: 34px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    flex-wrap: wrap;
+}
+
+.brand-wrapper {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+}
+
+.brand-logo {
+    height: 46px;
+    width: 46px;
+    object-fit: cover;
+    object-position: center;
+    border-radius: 12px;
+}
+
+header h1 {
+    font-size: 1.5rem;
+    font-weight: 700;
+    color: var(--text-main);
+    letter-spacing: -0.02em;
 }
 
 header p {
-    margin-top: 10px;
-    color: #cbd5e1;
+    margin-top: 2px;
+    color: var(--text-muted);
+    font-size: 0.92rem;
 }
 
+/* ===== Messages / Alerts ===== */
+.messages {
+    margin-bottom: 24px;
+}
+
+.alert {
+    background: #eef2ff;
+    color: var(--brand-navy);
+    border: 1px solid #c7d2fe;
+    padding: 12px 16px;
+    border-radius: var(--radius-sm);
+    font-size: 0.92rem;
+    font-weight: 500;
+    margin-bottom: 10px;
+}
+
+/* ===== Section Headings ===== */
 main h2 {
-    margin-bottom: 12px;
+    font-size: 1.25rem;
+    font-weight: 700;
+    color: var(--text-main);
+    margin-bottom: 4px;
 }
 
 main > p {
-    color: #64748b;
-    margin-bottom: 25px;
+    color: var(--text-muted);
+    margin-bottom: 22px;
+    font-size: 0.92rem;
 }
 
+/* ===== Test Modules Grid ===== */
 .modules {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
     gap: 20px;
 }
 
-.module-card,
-.reports {
-    background: white;
-    padding: 25px;
-    border-radius: 10px;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+.module-card {
+    background: var(--bg-card);
+    padding: 24px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-color);
+    box-shadow: var(--shadow-card);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.module-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 28px rgba(38, 43, 119, 0.09);
+    border-color: #c7d2fe;
+}
+
+.module-card h3 {
+    font-size: 1.1rem;
+    font-weight: 600;
+    color: var(--text-main);
 }
 
 .module-card p {
-    margin: 15px 0;
-    color: #64748b;
+    margin: 8px 0 22px;
+    color: var(--text-muted);
+    font-size: 0.9rem;
 }
 
+/* ===== Buttons (Matched to "Sign In" & "Create an Account") ===== */
 button {
-    background: #2563eb;
-    color: white;
+    background: var(--brand-navy);
+    color: #ffffff;
     border: none;
-    padding: 12px 18px;
-    border-radius: 6px;
+    padding: 11px 18px;
+    border-radius: var(--radius-sm);
+    font-size: 0.9rem;
+    font-weight: 500;
     cursor: pointer;
+    transition: background 0.2s ease, transform 0.1s ease;
 }
 
 button:hover {
-    background: #1d4ed8;
+    background: var(--brand-navy-hover);
 }
 
+button:active {
+    transform: scale(0.98);
+}
+
+.module-card button {
+    width: 100%;
+}
+
+/* Secondary Grey Button Style (like "Create an Account") */
+.btn-secondary {
+    background: var(--bg-subtle);
+    color: var(--text-main);
+    border: 1px solid var(--border-color);
+}
+
+.btn-secondary:hover {
+    background: #e5e7eb;
+}
+
+/* Danger Button for Delete */
+.btn-danger {
+    background: #ffffff;
+    color: var(--danger);
+    border: 1px solid var(--danger-border);
+    padding: 8px 14px;
+    font-size: 0.85rem;
+}
+
+.btn-danger:hover {
+    background: var(--danger);
+    color: #ffffff;
+    border-color: var(--danger);
+}
+
+/* ===== Reports Section ===== */
 .reports {
-    margin-top: 30px;
+    background: var(--bg-card);
+    padding: 26px;
+    margin-top: 32px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-color);
+    box-shadow: var(--shadow-card);
 }
 
 .report-card {
-    background: white;
-    padding: 20px;
-    margin-top: 15px;
-    border-radius: 8px;
-    border: 1px solid #ddd;
+    background: #fafafe;
+    padding: 18px 22px;
+    margin-top: 14px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-color);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
 }
 
-.report-card a {
+.report-info h3 {
+    font-size: 1rem;
+    color: var(--text-main);
+    margin-bottom: 4px;
+}
+
+.report-info p {
+    font-size: 0.86rem;
+    color: var(--text-muted);
+    margin-bottom: 3px;
+}
+
+.report-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+/* Link styled cleanly like Sprouter's "Forgot password?" / secondary action */
+.btn-link {
     display: inline-block;
-    margin-top: 10px;
-    color: #2563eb;
+    background: #eef2ff;
+    color: var(--brand-navy);
+    padding: 8px 14px;
+    border-radius: var(--radius-sm);
     text-decoration: none;
-    font-weight: bold;
+    font-size: 0.85rem;
+    font-weight: 600;
+    transition: background 0.2s ease, color 0.2s ease;
 }
 
-.report-card a:hover {
-    text-decoration: underline;
+.btn-link:hover {
+    background: var(--brand-navy);
+    color: #ffffff;
+}
+
+.empty-state {
+    color: var(--text-muted);
+    font-size: 0.92rem;
+    margin-top: 10px;
+}
+
+.screenshot-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 18px;
+    margin-top: 20px;
+}
+
+.screenshot-card {
+    overflow: hidden;
+    background: #ffffff;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+}
+
+.screenshot-card a {
+    display: block;
+}
+
+.screenshot-card img {
+    display: block;
+    width: 100%;
+    height: 230px;
+    object-fit: contain;
+    background: var(--bg-subtle);
+}
+
+.screenshot-card figcaption {
+    padding: 10px 12px;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+}
+
+@media (max-width: 600px) {
+    .report-card {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+
 }

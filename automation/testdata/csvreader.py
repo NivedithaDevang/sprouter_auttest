@@ -1,59 +1,82 @@
-
-import os
+import csv
 import io
 import ssl
-import urllib.request
-from pathlib import Path
-
-import pandas as pd
 import certifi
-from dotenv import load_dotenv
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-load_dotenv(PROJECT_ROOT / ".env")
+import urllib.request
 
 
-def read_csv_from_google_sheets(csv_url):
-    context = ssl.create_default_context(cafile=certifi.where())
+def clean(value):
+    value = str(value or "").strip()
+
+    if value.lower() in ("nan", "none"):
+        return ""
+
+    return value
+
+
+def read_csv_data(url):
+
+    if not url:
+        raise ValueError("CSV URL is missing in .env")
+
+    # Convert Google Sheets /edit URL to /export?format=csv automatically if needed
+    if "/edit" in url:
+        base_url = url.split("/edit")[0]
+        gid = "0"
+        if "gid=" in url:
+            gid = url.split("gid=")[1].split("#")[0].split("&")[0]
+        url = f"{base_url}/export?format=csv&gid={gid}"
 
     request = urllib.request.Request(
-        csv_url,
+        url,
         headers={"User-Agent": "Mozilla/5.0"}
     )
 
+    # Use trusted certificates from certifi
+    ssl_context = ssl.create_default_context(
+        cafile=certifi.where()
+    )
+
+    # Download CSV securely
     with urllib.request.urlopen(
-        request, context=context, timeout=30
+        request,
+        timeout=30,
+        context=ssl_context
     ) as response:
-        csv_content = response.read()
 
-    df = pd.read_csv(io.BytesIO(csv_content), header=2)
-    df.columns = df.columns.str.strip().str.upper()
-    return df.fillna("").to_dict(orient="records")
+        content = response.read().decode("utf-8-sig")
 
+    # Skip title banner rows above the actual "TEST CASE" header row
+    lines = content.splitlines()
+    header_index = 0
+    for idx, line in enumerate(lines):
+        if "TEST CASE" in line.upper():
+            header_index = idx
+            break
 
-def get_login_test_data():
-    csv_url = os.getenv("LOGIN_CSV_URL")
-    if not csv_url:
-        raise ValueError("LOGIN_CSV_URL is missing in .env")
-    return read_csv_from_google_sheets(csv_url)
+    trimmed_content = "\n".join(lines[header_index:])
+    reader = csv.DictReader(io.StringIO(trimmed_content))
 
+    test_data = []
 
-def get_individual_test_data():
-    csv_url = os.getenv("INDIVIDUAL_CSV_URL")
-    if not csv_url:
-        raise ValueError("INDIVIDUAL_CSV_URL is missing in .env")
-    return read_csv_from_google_sheets(csv_url)
+    for row in reader:
 
+        cleaned_row = {
+            clean(key).upper(): clean(value)
+            for key, value in row.items()
+            if key
+        }
 
-def get_business_test_data():
-    csv_url = os.getenv("BUSINESS_CSV_URL")
-    if not csv_url:
-        raise ValueError("BUSINESS_CSV_URL is missing in .env")
-    return read_csv_from_google_sheets(csv_url)
+        if not any(cleaned_row.values()):
+            continue
 
+        # Skip any empty rows that don't have a TEST CASE ID
+        if not cleaned_row.get("TEST CASE"):
+            continue
 
-def get_reset_password_test_data():
-    csv_url = os.getenv("RESET_PASSWORD_URL")
-    if not csv_url:
-        raise ValueError("RESET_PASSWORD_URL is missing in .env")
-    return read_csv_from_google_sheets(csv_url)
+        test_data.append(cleaned_row)
+
+    if not test_data:
+        raise ValueError("No test data found in CSV")
+
+    return test_data
