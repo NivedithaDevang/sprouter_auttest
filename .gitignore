@@ -28,3 +28,7 @@ playwright-report/
 .DS_Store
 .vscode/
 .idea/
+
+settings.py
+
+!templates/*.html

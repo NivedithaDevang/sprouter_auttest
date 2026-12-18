@@ -1,0 +1,46 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Login Test Screenshots | Sprouter Automation Platform</title>
+    <link rel="stylesheet" href="{% static 'css/dashboard.css' %}?v=4">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <div class="brand-wrapper">
+                <img src="{% static 'images/logo.png' %}" alt="Sprouter Logo" class="brand-logo">
+                <div>
+                    <h1>Login Test Screenshots</h1>
+                    <p>Execution ID: {{ execution_id }}</p>
+                </div>
+            </div>
+            <a href="{% url 'dashboard' %}" class="btn-link">Back to Dashboard</a>
+        </header>
+
+        <main>
+            <section class="reports screenshot-gallery">
+                <h2>All Screenshots</h2>
+                {% if screenshots %}
+                    <div class="screenshot-grid">
+                        {% for screenshot in screenshots %}
+                            <figure class="screenshot-card">
+                                <a href="{{ screenshot.url }}" target="_blank">
+                                    <img src="{{ screenshot.url }}"
+                                         alt="Screenshot {{ screenshot.name }}"
+                                         loading="lazy">
+                                </a>
+                                <figcaption>{{ screenshot.name }}</figcaption>
+                            </figure>
+                        {% endfor %}
+                    </div>
+                {% else %}
+                    <p class="empty-state">No screenshots are available for this test execution.</p>
+                {% endif %}
+            </section>
+        </main>
+    </div>
+</body>
+</html>

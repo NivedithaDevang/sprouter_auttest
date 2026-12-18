@@ -1,7 +1,11 @@
 import base64
 import html
 import logging
+import os
 import re
+import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -9,8 +13,23 @@ from playwright.sync_api import sync_playwright
 from pytest_html import extras as pytest_html_extras
 
 from automation.config.settings import DEFAULT_TIMEOUT_MS, ERROR_TIMEOUT_MS
+from automation.utils.redaction import (
+    RedactingStream,
+    RedactionFilter,
+    mask_field_value,
+    redact_report_artifacts,
+    redact_text,
+    register_environment_secrets,
+    register_sensitive_values,
+)
+from dashboard.run_state import read_run_state, update_run_state
 
 REPORTS_ROOT = Path(__file__).resolve().parents[1] / "reports"
+_ACTIVE_CONFIG = None
+
+
+class _UTCFormatter(logging.Formatter):
+    converter = time.gmtime
 
 SUITE_COLUMNS = {
     "individual": [
@@ -66,9 +85,10 @@ def context(browser, browser_context_args, request):
 
     yield ctx
 
-    trace_path = request.config.trace_dir / "combined_trace.zip"
+    trace_path = request.config.trace_dir / "trace.zip"
     ctx.tracing.stop(path=str(trace_path))
     ctx.close()
+    request.config.trace_path = trace_path
 
 
 # Reuse the session context while keeping each test's state clean
@@ -98,6 +118,14 @@ def pytest_collection_modifyitems(items):
         base_name = item.originalname or item.name
         counts[base_name] = counts.get(base_name, 0) + 1
         item.user_properties.append(("screenshot_name", f"{base_name}_{counts[base_name]}"))
+        params = getattr(getattr(item, "callspec", None), "params", {})
+        data = params.get("data")
+        if isinstance(data, dict):
+            register_sensitive_values(
+                value
+                for key, value in data.items()
+                if key and re.search(r"password|passwd|passphrase", str(key), re.I)
+            )
 
 
 @pytest.fixture
@@ -150,6 +178,12 @@ def _get_next_report_name(suite_prefix: str) -> str:
 
 
 def pytest_configure(config):
+    global _ACTIVE_CONFIG
+
+    _ACTIVE_CONFIG = config
+    config._sprouter_started_at = datetime.now(timezone.utc).isoformat(
+        timespec="seconds"
+    ).replace("+00:00", "Z")
     html_report = getattr(config.option, "htmlpath", None)
     if html_report:
         html_report = Path(html_report).resolve()
@@ -166,15 +200,120 @@ def pytest_configure(config):
     config.screenshot_dir = report_dir / "screenshots"
     config.trace_dir = report_dir / "traces"
     config.pdf_path = report_dir / "pdf" / "report.pdf"
+    config._sprouter_report_dir = report_dir
     config.option.htmlpath = str(html_report)
     config.option.self_contained_html = True
+    config.dashboard_counts = {"passed": 0, "failed": 0, "skipped": 0}
+    config.dashboard_finished = set()
+    register_environment_secrets()
+    os.environ["TZ"] = "UTC"
+    if hasattr(time, "tzset"):
+        time.tzset()
+    sys.stdout = RedactingStream(sys.stdout)
+    sys.stderr = RedactingStream(sys.stderr)
 
     logging.basicConfig(
         filename=report_dir / "logs" / "execution.log",
         level=logging.INFO,
         format="%(asctime)s - %(levelname)s - %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%SZ",
         force=True,
     )
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(RedactionFilter())
+        handler.setFormatter(_UTCFormatter(
+            "%(asctime)s UTC - %(levelname)s - %(message)s",
+            "%Y-%m-%dT%H:%M:%SZ",
+        ))
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_metadata(metadata):
+    state_path = os.environ.get("DASHBOARD_RUN_STATE")
+    state = read_run_state(Path(state_path).parent) if state_path else {}
+    metadata["Run started (UTC)"] = state.get(
+        "started_at",
+        getattr(_ACTIVE_CONFIG, "_sprouter_started_at", "Not available"),
+    )
+    metadata["Environment and browser"] = state.get(
+        "environment_tag",
+        os.environ.get("TEST_ENVIRONMENT", "Local"),
+    )
+    metadata["Timestamp timezone"] = "UTC"
+
+
+def pytest_collection_finish(session):
+    _update_dashboard_state(total_tests=len(session.items), progress=0)
+
+
+def pytest_runtest_logreport(report):
+    config = _ACTIVE_CONFIG
+    if config is None:
+        return
+
+    if report.failed:
+        state = _current_dashboard_state()
+        failed_nodeids = set(state.get("failed_nodeids", []))
+        failed_nodeids.add(report.nodeid)
+        _update_dashboard_state(failed_nodeids=sorted(failed_nodeids))
+
+    if report.when != "call":
+        return
+
+    if report.nodeid in config.dashboard_finished:
+        return
+    config.dashboard_finished.add(report.nodeid)
+
+    if report.passed:
+        config.dashboard_counts["passed"] += 1
+    elif report.failed:
+        config.dashboard_counts["failed"] += 1
+    elif report.skipped:
+        config.dashboard_counts["skipped"] += 1
+
+    _update_dashboard_state(
+        **config.dashboard_counts,
+        progress=len(config.dashboard_finished),
+    )
+
+
+def _current_dashboard_state():
+    state_path = os.environ.get("DASHBOARD_RUN_STATE")
+    return read_run_state(Path(state_path).parent) if state_path else {}
+
+
+def _update_dashboard_state(**updates):
+    state_path = os.environ.get("DASHBOARD_RUN_STATE")
+    if state_path:
+        update_run_state(Path(state_path).parent, updates)
+
+
+def _annotate_report_utc_timestamps(report_path, config):
+    if not report_path.is_file():
+        return
+    state = _current_dashboard_state()
+    completed_at = state.get("completed_at") or datetime.now(timezone.utc).isoformat(
+        timespec="seconds"
+    ).replace("+00:00", "Z")
+    metadata = (
+        "<div style='padding:10px;border-bottom:1px solid #ddd'>"
+        f"<strong>Run started (UTC):</strong> "
+        f"{html.escape(state.get('started_at', config._sprouter_started_at))}"
+        " &nbsp; "
+        f"<strong>Run completed (UTC):</strong> {html.escape(completed_at)}"
+        " &nbsp; "
+        f"<strong>Environment and browser:</strong> "
+        f"{html.escape(state.get('environment_tag', os.environ.get('TEST_ENVIRONMENT', 'Local')))}</div>"
+    )
+    content = report_path.read_text(encoding="utf-8")
+    content, replacements = re.subn(
+        r"(?i)(<body\b[^>]*>)",
+        lambda match: match.group(1) + metadata,
+        content,
+        count=1,
+    )
+    if replacements:
+        report_path.write_text(content, encoding="utf-8")
 
 
 # HTML Report & Test Result Handling
@@ -207,7 +346,7 @@ def _build_test_data_html(item) -> str:
     rows = []
     for key in final_keys:
         val = data[key]
-        display_val = html.escape(val) if val else "<em style='color:#888;'>(empty)</em>"
+        display_val = html.escape(mask_field_value(key, val)) if val else "<em style='color:#888;'>(empty)</em>"
         rows.append(ROW_HTML.format(key=html.escape(key), val=display_val))
 
     return TABLE_HTML.format(rows="".join(rows))
@@ -217,7 +356,15 @@ def _build_test_data_html(item) -> str:
 def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
-    if report.when != "call":
+    for output_name in ("capstdout", "capstderr", "caplog"):
+        output = getattr(report, output_name, None)
+        if output:
+            setattr(report, output_name, redact_text(output))
+    if report.longrepr:
+        report.longrepr = redact_text(report.longrepr)
+    if report.when != "call" and not (
+        report.when == "setup" and (report.failed or report.skipped)
+    ):
         return
 
     # Log outcome
@@ -236,7 +383,11 @@ def pytest_runtest_makereport(item, call):
 
     # Attach observed website error (if any)
     if error_msg := _get_prop(item, "actual_error_message"):
-        extras.append(pytest_html_extras.html(ERROR_HTML.format(msg=html.escape(error_msg))))
+        extras.append(
+            pytest_html_extras.html(
+                ERROR_HTML.format(msg=html.escape(redact_text(error_msg)))
+            )
+        )
 
     # Attach screenshot
     page = item.funcargs.get("page")
@@ -268,7 +419,18 @@ def pytest_runtest_makereport(item, call):
 def pytest_sessionfinish(session, exitstatus):
     yield
 
+    state_path = os.environ.get("DASHBOARD_RUN_STATE")
+    if state_path:
+        _update_dashboard_state(
+            completed_at=datetime.now(timezone.utc)
+            .isoformat(timespec="seconds")
+            .replace("+00:00", "Z")
+        )
+
     html_path = Path(getattr(session.config.option, "htmlpath", "")).resolve()
+    _annotate_report_utc_timestamps(html_path, session.config)
+    redact_report_artifacts(session.config._sprouter_report_dir)
+
     pdf_path = getattr(session.config, "pdf_path", None)
 
     if not html_path.is_file() or not pdf_path:

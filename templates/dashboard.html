@@ -1,0 +1,251 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sprouter Automation Platform</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{% static 'css/dashboard.css' %}?v=5">
+</head>
+<body data-active="{% if run_is_active %}true{% else %}false{% endif %}">
+    <div class="container">
+        <header>
+            <div class="brand-wrapper">
+                <img src="{% static 'images/logo.png' %}" alt="Sprouter Logo" class="brand-logo">
+                <div>
+                    <h1>Sprouter Automation Platform</h1>
+                    <p>Web Application Testing Dashboard</p>
+                </div>
+            </div>
+        </header>
+
+        <main>
+            {% if messages %}
+                <div class="messages">
+                    {% for message in messages %}
+                        <p class="alert">{{ message }}</p>
+                    {% endfor %}
+                </div>
+            {% endif %}
+
+            <section class="reports run-panel">
+                <h2>Run Test Cases</h2>
+                <p>Select the exact cases to execute, or run the complete suite.</p>
+                {% if case_collection_error %}
+                    <p class="alert alert-error">{{ case_collection_error }}</p>
+                {% endif %}
+
+                <form method="post" action="{% url 'run_tests' %}" id="run-form">
+                    {% csrf_token %}
+                    <div class="run-options">
+                        <label>
+                            Browser
+                            <select name="browser" id="browser-select" class="run-control"
+                                    onchange="window.location.href='?browser='+encodeURIComponent(this.value)">
+                                <option value="chrome" {% if browser_selection == "chrome" %}selected{% endif %}>Chrome</option>
+                                <option value="chromium" {% if browser_selection == "chromium" %}selected{% endif %}>Chromium</option>
+                                <option value="firefox" {% if browser_selection == "firefox" %}selected{% endif %}>Firefox</option>
+                                <option value="webkit" {% if browser_selection == "webkit" %}selected{% endif %}>WebKit</option>
+                            </select>
+                        </label>
+                        <label>
+                            Mode
+                            <select name="mode" class="run-control">
+                                <option value="headed">Headed</option>
+                                <option value="headless">Headless</option>
+                            </select>
+                        </label>
+                    </div>
+
+                    {% if case_groups %}
+                        <div class="case-groups">
+                            {% for group in case_groups %}
+                                <fieldset>
+                                    <legend>{{ group.name }}</legend>
+                                    <div class="case-list">
+                                        {% for case in group.cases %}
+                                            <label class="case-option">
+                                                <input class="run-control" type="checkbox" name="test_cases"
+                                                       value="{{ case.nodeid }}">
+                                                <span>{{ case.name }}</span>
+                                            </label>
+                                        {% endfor %}
+                                    </div>
+                                </fieldset>
+                            {% endfor %}
+                        </div>
+                    {% else %}
+                        <p class="empty-state">No test cases are available to select.</p>
+                    {% endif %}
+
+                    <div class="run-actions">
+                        <button class="run-control" type="submit">Run Selected Test Cases</button>
+                        <button class="run-control btn-secondary" type="submit"
+                                name="run_all_suites" value="1">Run All Suites</button>
+                    </div>
+                </form>
+
+                <div class="run-feedback" id="run-feedback" role="status" aria-live="polite">
+                    {% if active_run.status == "running" or active_run.status == "starting" %}
+                        <strong>Running {{ active_run.suite_name }}…</strong>
+                        <span>{{ active_run.progress|default:0 }} / {{ active_run.total_tests|default:0 }} tests</span>
+                        {% if active_run.environment_tag %}<span class="tag">{{ active_run.environment_tag }}</span>{% endif %}
+                    {% elif active_run.status == "stopping" %}
+                        <strong>Stopping {{ active_run.suite_name }}…</strong>
+                    {% elif active_run.status == "completed" or active_run.status == "failed" or active_run.status == "cancelled" %}
+                        <strong>Last run: {{ active_run.passed|default:0 }} passed, {{ active_run.failed|default:0 }} failed, {{ active_run.skipped|default:0 }} skipped.</strong>
+                        {% if active_run.duration_seconds != None %}<span>Time took {{ active_run.duration_seconds }}s</span>{% endif %}
+                        {% if active_run.completed_at %}<span>Finished {{ active_run.completed_at }} UTC</span>{% endif %}
+                        <p class="helper-message">Run finished. Refresh this page to view the latest report.</p>
+                    {% endif %}
+                </div>
+
+                <form method="post" action="{% url 'stop_run' %}" id="stop-form"
+                      {% if not run_is_active %}hidden{% endif %}>
+                    {% csrf_token %}
+                    <button class="btn-danger" type="submit">Stop Run</button>
+                </form>
+            </section>
+
+            <section class="reports">
+                <div class="reports-heading">
+                    <div>
+                        <h2>Test Reports and History</h2>
+                        <p>All timestamps are shown in UTC.</p>
+                    </div>
+                    <a href="{% url 'export_results_csv' %}" class="btn-link">Download CSV</a>
+                </div>
+
+                {% if reports_page.object_list %}
+                    <div class="table-wrap">
+                        <table class="history-table">
+                            <thead>
+                                <tr>
+                                    <th>Run</th>
+                                    <th>Started (UTC)</th>
+                                    <th>Environment / Browser</th>
+                                    <th>Verdict</th>
+                                    <th>Duration</th>
+                                    <th>Status</th>
+                                    <th>Reports</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for report in reports_page %}
+                                    <tr>
+                                        <td>
+                                            <strong>{{ report.suite_name }}</strong>
+                                            <small>{{ report.execution_id }}</small>
+                                        </td>
+                                        <td>{{ report.started_at|default:"—" }}</td>
+                                        <td>{% if report.environment_tag %}<span class="tag">{{ report.environment_tag }}</span>{% else %}—{% endif %}</td>
+                                        <td>{{ report.passed }} passed, {{ report.failed }} failed, {{ report.skipped }} skipped</td>
+                                        <td>{% if report.duration_seconds != None %}{{ report.duration_seconds }}s{% else %}—{% endif %}</td>
+                                        <td>{{ report.status|title }}</td>
+                                        <td>
+                                            <div class="table-actions">
+                                                {% if report.html_available %}
+                                                    <a class="btn-link" href="{% url 'view_html_report' report.execution_id %}" target="_blank">HTML</a>
+                                                {% endif %}
+                                                {% if report.pdf_available %}
+                                                    <a class="btn-link" href="{% url 'view_pdf_report' report.execution_id %}" target="_blank">PDF</a>
+                                                {% endif %}
+                                                {% if report.trace_available %}
+                                                    <a class="btn-link" href="{% url 'view_trace' report.execution_id %}">View Trace</a>
+                                                {% endif %}
+                                                <a class="btn-link" href="{% url 'view_screenshots' report.execution_id %}" target="_blank">Screenshots ({{ report.screenshot_count }})</a>
+                                                {% if report.failed %}
+                                                    <form method="post" action="{% url 'rerun_failed_tests' report.execution_id %}">
+                                                        {% csrf_token %}
+                                                        <button type="submit" class="btn-secondary">Re-run Failed Tests</button>
+                                                    </form>
+                                                {% endif %}
+                                                <form method="post" action="{% url 'delete_test_run' report.execution_id %}"
+                                                      onsubmit="return confirm('Delete this test run and all its artifacts? This cannot be undone.');">
+                                                    {% csrf_token %}
+                                                    <button type="submit" class="btn-danger">Delete</button>
+                                                </form>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+
+                    {% if reports_page.paginator.num_pages > 1 %}
+                        <nav class="pagination" aria-label="Report pages">
+                            {% if reports_page.has_previous %}
+                                <a class="btn-link" href="?page={{ reports_page.previous_page_number }}&browser={{ browser_selection }}">Previous</a>
+                            {% endif %}
+                            <span>Page {{ reports_page.number }} of {{ reports_page.paginator.num_pages }}</span>
+                            {% if reports_page.has_next %}
+                                <a class="btn-link" href="?page={{ reports_page.next_page_number }}&browser={{ browser_selection }}">Next</a>
+                            {% endif %}
+                        </nav>
+                    {% endif %}
+                {% else %}
+                    <p class="empty-state">No reports generated yet.</p>
+                {% endif %}
+            </section>
+        </main>
+    </div>
+
+    <script>
+        const statusUrl = "{% url 'run_status' %}";
+        const stopForm = document.getElementById("stop-form");
+        const feedback = document.getElementById("run-feedback");
+        let previousStatus = "{{ active_run.status|default:'' }}";
+
+        function setRunControlsDisabled(disabled) {
+            document.querySelectorAll(".run-control").forEach((control) => {
+                control.disabled = disabled;
+            });
+        }
+
+        function addFeedbackText(tagName, text, className = "") {
+            const element = document.createElement(tagName);
+            element.textContent = text;
+            if (className) element.className = className;
+            feedback.appendChild(element);
+        }
+
+        async function refreshRunStatus() {
+            try {
+                const response = await fetch(statusUrl, {
+                    headers: { "Accept": "application/json" },
+                    cache: "no-store"
+                });
+                if (!response.ok) return;
+                const state = await response.json();
+                setRunControlsDisabled(state.active);
+                stopForm.hidden = !state.active;
+
+                if (state.active) {
+                    const progress = `${state.progress || 0} / ${state.total_tests || 0} tests`;
+                    feedback.replaceChildren();
+                    addFeedbackText("strong", `${state.status === "stopping" ? "Stopping" : "Running"} ${state.suite_name}…`);
+                    addFeedbackText("span", progress);
+                    addFeedbackText("span", state.environment_tag || "", "tag");
+                } else if (state.execution_id && ["completed", "failed", "cancelled"].includes(state.status) &&
+                           ["starting", "running", "stopping"].includes(previousStatus)) {
+                    feedback.replaceChildren();
+                    addFeedbackText("strong", `${state.passed || 0} passed, ${state.failed || 0} failed, ${state.skipped || 0} skipped.`);
+                    addFeedbackText("span", `Time took ${state.duration_seconds || 0}s`);
+                    addFeedbackText("p", "Run finished. Refresh this page to view the latest report.", "helper-message");
+                    window.location.reload();
+                }
+                previousStatus = state.status || "";
+            } catch (error) {
+                console.error("Could not retrieve test run status.", error);
+            }
+        }
+
+        setRunControlsDisabled(document.body.dataset.active === "true");
+        window.setInterval(refreshRunStatus, 1500);
+    </script>
+</body>
+</html>
