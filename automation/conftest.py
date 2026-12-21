@@ -1,5 +1,6 @@
 import base64
 import html
+import json
 import logging
 import re
 from pathlib import Path
@@ -267,6 +268,25 @@ def pytest_runtest_makereport(item, call):
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_sessionfinish(session, exitstatus):
     yield
+
+    # Save a compact result summary for the Django dashboard.
+    terminal_reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    stats = terminal_reporter.stats if terminal_reporter else {}
+    summary = {
+        "passed": len(stats.get("passed", [])),
+        "failed": len(stats.get("failed", [])),
+        "skipped": len(stats.get("skipped", [])),
+        "errors": len(stats.get("error", [])),
+        "exit_status": int(exitstatus),
+    }
+    summary["total"] = (
+        summary["passed"] + summary["failed"]
+        + summary["skipped"] + summary["errors"]
+    )
+    summary["verdict"] = "PASSED" if exitstatus == 0 else "FAILED"
+
+    summary_path = Path(session.config.screenshot_dir).parent / "summary.json"
+    summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
     html_path = Path(getattr(session.config.option, "htmlpath", "")).resolve()
     pdf_path = getattr(session.config, "pdf_path", None)
