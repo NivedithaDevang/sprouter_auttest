@@ -1,180 +1,1074 @@
+import fcntl
+import io
+import json
+import logging
+import re
 import shutil
 import subprocess
 import sys
-from datetime import datetime
-from importlib import import_module
+import threading
+import zipfile
+import ssl
+import certifi
+
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from django.contrib import messages
-from django.http import FileResponse, Http404
+from django.core.paginator import Paginator
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import render, redirect
 from django.urls import reverse
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
+from automation.config import settings as automation_settings
+
+
+# ==================================================
+# PROJECT CONFIGURATION
+# ==================================================
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REPORTS_ROOT = PROJECT_ROOT / "reports"
+ARCHIVE_ROOT = REPORTS_ROOT / "archive"
+REPORT_RETENTION_DAYS = 30
+
 INDIA_TIMEZONE = ZoneInfo("Asia/Kolkata")
 
-try:
-    create_report_directory = import_module("test_runner.reports").create_report_directory
-except (ImportError, AttributeError):
-    def create_report_directory():
-        started_at = datetime.now(INDIA_TIMEZONE)
-        execution_id = started_at.strftime("%Y%m%d_%H%M%S_%f")
-        report_dir = REPORTS_ROOT / execution_id
-        html_report = report_dir / "html" / "report.html"
-        pdf_report = report_dir / "pdf" / "report.pdf"
-
-        html_report.parent.mkdir(parents=True, exist_ok=True)
-        pdf_report.parent.mkdir(parents=True, exist_ok=True)
-
-        return {
-            "report_dir": report_dir,
-            "html_report": html_report,
-            "pdf_report": pdf_report,
-        }
+EXECUTION_LOCK_FILE = REPORTS_ROOT / ".execution.lock"
 
 
-# Display dashboard and previously generated reports
+# ==================================================
+# BROWSER CONFIGURATION
+# ==================================================
+
+BROWSER_OPTIONS = {
+    "chrome": {
+        "name": "Google Chrome",
+        "args": ["--browser=chromium", "--browser-channel=chrome"],
+    },
+    "edge": {
+        "name": "Microsoft Edge",
+        "args": ["--browser=chromium", "--browser-channel=msedge"],
+    },
+}
+
+DEFAULT_BROWSER_KEY = "chrome"
+BROWSER_NAME = BROWSER_OPTIONS[DEFAULT_BROWSER_KEY]["name"]
+
+
+def _get_browser_config(request):
+    browser_key = request.POST.get("browser", DEFAULT_BROWSER_KEY).lower().strip()
+    return BROWSER_OPTIONS.get(browser_key, BROWSER_OPTIONS[DEFAULT_BROWSER_KEY])
+
+
+# ==================================================
+# TEST SUITE CONFIGURATION
+# ==================================================
+
+TEST_SUITES = {
+    "login": {
+        "name": "Login Tests",
+        "file": "automation/tests/test_login.py",
+    },
+    "signup": {
+        "name": "Signup Tests",
+        "file": "automation/tests/test_signup.py",
+    },
+    "reset": {
+        "name": "Reset Password Tests",
+        "file": "automation/tests/test_reset_password.py",
+    },
+}
+
+
+# ==================================================
+# REPORT DIRECTORY - UTC
+# ==================================================
+
+def create_report_directory():
+    REPORTS_ROOT.mkdir(parents=True, exist_ok=True)
+
+    started_at = datetime.now(timezone.utc)
+    execution_id = started_at.strftime("%Y%m%d_%H%M%S_%fZ")
+
+    report_dir = REPORTS_ROOT / execution_id
+    html_report = report_dir / "html" / "report.html"
+    pdf_report = report_dir / "pdf" / "report.pdf"
+
+    html_report.parent.mkdir(parents=True, exist_ok=True)
+    pdf_report.parent.mkdir(parents=True, exist_ok=True)
+
+    return {
+        "report_dir": report_dir,
+        "html_report": html_report,
+        "pdf_report": pdf_report,
+    }
+
+
+# ==================================================
+# GLOBAL TEST EXECUTION LOCK
+# ==================================================
+
+def _acquire_execution_lock():
+    REPORTS_ROOT.mkdir(parents=True, exist_ok=True)
+    lock_file = open(EXECUTION_LOCK_FILE, "a+")
+
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock_file
+    except BlockingIOError:
+        lock_file.close()
+        return None
+
+
+def _release_execution_lock(lock_file):
+    if lock_file is None:
+        return
+
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    finally:
+        lock_file.close()
+
+
+def _is_execution_running():
+    REPORTS_ROOT.mkdir(parents=True, exist_ok=True)
+    lock_file = open(EXECUTION_LOCK_FILE, "a+")
+
+    try:
+        try:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            return False
+        except BlockingIOError:
+            return True
+    finally:
+        lock_file.close()
+
+
+# ==================================================
+# UTC TIMESTAMP FORMATTER
+# ==================================================
+
+def _format_utc_timestamp(timestamp):
+    if not timestamp:
+        return ""
+
+    try:
+        parsed_time = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if parsed_time.tzinfo is None:
+            return timestamp
+        parsed_time = parsed_time.astimezone(timezone.utc)
+        return parsed_time.strftime("%d %b %Y, %I:%M:%S %p UTC")
+    except (ValueError, TypeError):
+        return timestamp
+
+
+def _format_execution_time(execution_id):
+    try:
+        if execution_id.endswith("Z"):
+            started_at = datetime.strptime(
+                execution_id, "%Y%m%d_%H%M%S_%fZ"
+            ).replace(tzinfo=timezone.utc)
+        else:
+            started_at = datetime.strptime(
+                execution_id[:15], "%Y%m%d_%H%M%S"
+            ).replace(tzinfo=INDIA_TIMEZONE)
+            started_at = started_at.astimezone(timezone.utc)
+    except ValueError:
+        return ""
+
+    return started_at.strftime("%d %b %Y, %I:%M:%S %p UTC")
+
+
+# ==================================================
+# GOOGLE SHEETS CSV DOWNLOADS
+# ==================================================
+
+def _fetch_google_sheet_csv(csv_url):
+    request = Request(
+        csv_url,
+        headers={"User-Agent": "Mozilla/5.0"}
+    )
+
+    ssl_context = ssl.create_default_context(cafile=certifi.where())
+
+    with urlopen(request, timeout=30, context=ssl_context) as response:
+        return response.read()
+
+
+def _download_csv_response(csv_url, filename):
+    try:
+        csv_content = _fetch_google_sheet_csv(csv_url)
+        response = HttpResponse(
+            csv_content,
+            content_type="text/csv; charset=utf-8"
+        )
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return response
+    except Exception:
+        return HttpResponse(
+            "Could not download CSV from Google Sheets. "
+            "Please check the published CSV URL and try again.",
+            status=502,
+            content_type="text/plain"
+        )
+
+
+def _download_csv_zip(csv_files, zip_filename):
+    try:
+        zip_buffer = io.BytesIO()
+
+        with zipfile.ZipFile(
+            zip_buffer,
+            mode="w",
+            compression=zipfile.ZIP_DEFLATED
+        ) as zip_file:
+            for filename, csv_url in csv_files:
+                csv_content = _fetch_google_sheet_csv(csv_url)
+                zip_file.writestr(filename, csv_content)
+
+        zip_buffer.seek(0)
+
+        response = HttpResponse(
+            zip_buffer.getvalue(),
+            content_type="application/zip"
+        )
+        response["Content-Disposition"] = f'attachment; filename="{zip_filename}"'
+        return response
+    except Exception:
+        return HttpResponse(
+            "Could not download CSV files from Google Sheets. "
+            "Please check the published CSV URLs and try again.",
+            status=502,
+            content_type="text/plain"
+        )
+
+
+@require_GET
+def download_login_csv(request):
+    return _download_csv_response(automation_settings.LOGIN_CSV_URL, "login.csv")
+
+
+@require_GET
+def download_signup_csv(request):
+    csv_files = [
+        ("individual_signup.csv", automation_settings.INDIVIDUAL_CSV_URL),
+        ("business_signup.csv", automation_settings.BUSINESS_CSV_URL),
+    ]
+    return _download_csv_zip(csv_files, "signup_csvs.zip")
+
+
+@require_GET
+def download_reset_csv(request):
+    return _download_csv_response(
+        automation_settings.RESET_PASSWORD_CSV_URL,
+        "reset_password.csv"
+    )
+
+
+@require_GET
+def download_all_csv(request):
+    csv_files = [
+        ("login.csv", automation_settings.LOGIN_CSV_URL),
+        ("individual_signup.csv", automation_settings.INDIVIDUAL_CSV_URL),
+        ("business_signup.csv", automation_settings.BUSINESS_CSV_URL),
+        ("reset_password.csv", automation_settings.RESET_PASSWORD_CSV_URL),
+    ]
+    return _download_csv_zip(csv_files, "sprouter_all_test_data.zip")
+
+
+# ==================================================
+# DASHBOARD WITH PAGINATION
+# ==================================================
+
+def _report_artifact_files(report_dir):
+    artifacts = []
+    for kind, suffix in (("html", "*.html"), ("pdf", "*.pdf")):
+        artifact_dir = report_dir / kind
+        if not artifact_dir.is_dir() or artifact_dir.is_symlink():
+            continue
+        artifacts.extend(
+            (kind, path)
+            for path in sorted(artifact_dir.glob(suffix))
+            if path.is_file() and not path.is_symlink()
+        )
+    return artifacts
+
+
+def _archive_expired_reports(now=None):
+    if not REPORTS_ROOT.is_dir():
+        return 0
+    if ARCHIVE_ROOT.is_symlink():
+        logging.error("Archive root is a symlink; refusing to archive reports")
+        return 0
+
+    cutoff = (now or datetime.now(timezone.utc)).timestamp() - timedelta(
+        days=REPORT_RETENTION_DAYS
+    ).total_seconds()
+    archived_runs = 0
+
+    for report_dir in REPORTS_ROOT.iterdir():
+        if (
+            not report_dir.is_dir()
+            or report_dir.is_symlink()
+            or report_dir.name == ARCHIVE_ROOT.name
+        ):
+            continue
+
+        status_path = report_dir / "status.json"
+        if status_path.is_file():
+            try:
+                status = json.loads(status_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                logging.exception(
+                    "Could not read status for report run %s; skipping archive",
+                    report_dir.name,
+                )
+                continue
+            if status.get("status") == "running":
+                continue
+
+        artifacts = _report_artifact_files(report_dir)
+        if not artifacts:
+            continue
+
+        try:
+            if any(path.stat().st_mtime > cutoff for _, path in artifacts):
+                continue
+        except OSError:
+            logging.exception(
+                "Could not check report file age for %s; skipping archive",
+                report_dir.name,
+            )
+            continue
+
+        destinations = [
+            (source, ARCHIVE_ROOT / kind / report_dir.name / source.name)
+            for kind, source in artifacts
+        ]
+        if any(
+            target.exists()
+            or target.is_symlink()
+            or target.parent.is_symlink()
+            or target.parent.parent.is_symlink()
+            for _, target in destinations
+        ):
+            logging.warning(
+                "Archive destination already exists for report run %s; skipping",
+                report_dir.name,
+            )
+            continue
+
+        moved = []
+        try:
+            for source, target in destinations:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(source), str(target))
+                moved.append((source, target))
+        except OSError:
+            logging.exception("Could not archive report run %s", report_dir.name)
+            for source, target in reversed(moved):
+                try:
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(target), str(source))
+                except OSError:
+                    logging.exception(
+                        "Could not roll back archived report file %s",
+                        target,
+                    )
+            continue
+        archived_runs += 1
+
+    return archived_runs
+
+
+def _archived_execution_ids():
+    execution_ids = set()
+    if ARCHIVE_ROOT.is_symlink():
+        logging.error("Archive root is a symlink; refusing to scan it")
+        return execution_ids
+
+    for kind in ("html", "pdf"):
+        kind_dir = ARCHIVE_ROOT / kind
+        if not kind_dir.is_dir() or kind_dir.is_symlink():
+            continue
+        for run_dir in kind_dir.iterdir():
+            if (
+                run_dir.is_dir()
+                and not run_dir.is_symlink()
+                and any(
+                    path.is_file() and not path.is_symlink()
+                    for path in run_dir.iterdir()
+                )
+            ):
+                execution_ids.add(run_dir.name)
+    return execution_ids
+
+
+def _get_archived_artifacts(execution_id):
+    if (
+        not execution_id
+        or Path(execution_id).name != execution_id
+        or execution_id in {".", ".."}
+        or ARCHIVE_ROOT.is_symlink()
+    ):
+        raise Http404("Archived report not found")
+
+    artifacts = []
+    for kind, suffix in (("html", "*.html"), ("pdf", "*.pdf")):
+        kind_dir = ARCHIVE_ROOT / kind
+        run_dir = kind_dir / execution_id
+        if (
+            kind_dir.is_symlink()
+            or run_dir.is_symlink()
+            or not run_dir.is_dir()
+        ):
+            continue
+        resolved_run_dir = run_dir.resolve()
+        if resolved_run_dir.parent != kind_dir.resolve():
+            raise Http404("Archived report not found")
+        artifacts.extend(
+            (kind, path)
+            for path in sorted(run_dir.glob(suffix))
+            if path.is_file() and not path.is_symlink()
+        )
+    return artifacts
+
+
+def _build_report_entry(execution_id, report_dir, archived=False):
+    if archived:
+        artifacts = _get_archived_artifacts(execution_id)
+        html_available = any(kind == "html" for kind, _ in artifacts)
+        pdf_available = any(kind == "pdf" for kind, _ in artifacts)
+    else:
+        artifacts = _report_artifact_files(report_dir)
+        html_available = any(kind == "html" for kind, _ in artifacts)
+        pdf_available = any(kind == "pdf" for kind, _ in artifacts)
+
+    summary = {}
+    summary_path = report_dir / "summary.json"
+    if summary_path.is_file() and not summary_path.is_symlink():
+        try:
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            logging.exception(
+                "Could not read summary for report run %s",
+                execution_id,
+            )
+
+    suite_name_path = report_dir / "suite_name.txt"
+    suite_name = (
+        suite_name_path.read_text(encoding="utf-8").strip()
+        if suite_name_path.is_file() and not suite_name_path.is_symlink()
+        else "Test Execution"
+    )
+    browser_path = report_dir / "browser.txt"
+    browser_name = (
+        browser_path.read_text(encoding="utf-8").strip()
+        if browser_path.is_file() and not browser_path.is_symlink()
+        else BROWSER_NAME
+    )
+
+    status_data = {}
+    status_path = report_dir / "status.json"
+    if status_path.is_file() and not status_path.is_symlink():
+        try:
+            status_data = json.loads(status_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            logging.exception(
+                "Could not read status for report run %s",
+                execution_id,
+            )
+
+    screenshots_dir = report_dir / "screenshots"
+    traces_dir = report_dir / "traces"
+    trace_file = traces_dir / "combined_trace.zip"
+    screenshot_paths = (
+        sorted(screenshots_dir.glob("*.png"))
+        if screenshots_dir.is_dir() and not screenshots_dir.is_symlink()
+        else []
+    )
+
+    return {
+        "execution_id": execution_id,
+        "suite_name": suite_name,
+        "browser": browser_name,
+        "summary": summary,
+        "status": status_data.get("status", "unknown"),
+        "status_message": status_data.get("message", ""),
+        "started_at": _format_execution_time(execution_id),
+        "generated_at": _format_utc_timestamp(
+            summary.get("report_generated_at_utc")
+        ),
+        "html_available": html_available,
+        "pdf_available": pdf_available,
+        "screenshot_count": sum(
+            path.is_file() and not path.is_symlink()
+            for path in screenshot_paths
+        ),
+        "trace_available": (
+            trace_file.is_file()
+            and not traces_dir.is_symlink()
+            and not trace_file.is_symlink()
+        ),
+        "archived": archived,
+    }
+
+
 def dashboard(request):
-
+    _archive_expired_reports()
+    is_archive_tab = request.GET.get("tab") == "bin"
+    archived_ids = _archived_execution_ids()
     reports = []
 
-    if REPORTS_ROOT.exists():
-
+    if is_archive_tab:
+        for execution_id in sorted(archived_ids, reverse=True):
+            report_dir = REPORTS_ROOT / execution_id
+            reports.append(
+                _build_report_entry(execution_id, report_dir, archived=True)
+            )
+    elif REPORTS_ROOT.exists():
         for folder in sorted(REPORTS_ROOT.iterdir(), reverse=True):
+            if (
+                not folder.is_dir()
+                or folder.is_symlink()
+                or folder.name == ARCHIVE_ROOT.name
+                or folder.name in archived_ids
+            ):
+                continue
+            reports.append(_build_report_entry(folder.name, folder))
 
-            if folder.is_dir():
-
-                html_files = (
-                    folder / "html" / "report.html",
-                    folder / "html" / f"{folder.name}.html",
-                )
-                pdf_file = folder / "pdf" / "report.pdf"
-                screenshots_dir = folder / "screenshots"
-                screenshot_paths = (
-                    sorted(screenshots_dir.glob("*.png"))
-                    if screenshots_dir.is_dir() and not screenshots_dir.is_symlink()
-                    else []
-                )
-
-                summary_path = folder / "summary.json"
-                summary = {}
-                if summary_path.is_file():
-                    try:
-                        import json
-                        summary = json.loads(summary_path.read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
-                        summary = {}
-
-                reports.append({
-                    "execution_id": folder.name,
-                    "summary": summary,
-                    "started_at": _format_execution_time(folder.name),
-                    "html_available": any(path.is_file() for path in html_files),
-                    "pdf_available": pdf_file.is_file(),
-                    "screenshot_count": sum(
-                        path.is_file() and not path.is_symlink()
-                        for path in screenshot_paths
-                    ),
-                })
+    paginator = Paginator(reports, 5)
+    page_number = request.GET.get("page")
+    page_obj = paginator.get_page(page_number)
 
     return render(request, "dashboard.html", {
-        "reports": reports
+        "reports": page_obj,
+        "page_obj": page_obj,
+        "total_reports": paginator.count,
+        "active_tab": "bin" if is_archive_tab else "active",
+        "is_archive_tab": is_archive_tab,
+        "execution_running": _is_execution_running(),
     })
 
 
-# Start login automation
-@require_POST
-def run_login_tests(request):
+# ==================================================
+# DYNAMIC TEST CASE COLLECTION
+# ==================================================
 
-    report_paths = create_report_directory()
+def _get_test_cases(suite_key, browser_key=DEFAULT_BROWSER_KEY):
+    suite = TEST_SUITES.get(suite_key)
+    if suite is None:
+        raise ValueError("Invalid test suite.")
 
-    log_path = report_paths["report_dir"] / "execution.log"
+    test_file = suite["file"]
+    browser_config = BROWSER_OPTIONS.get(
+        browser_key,
+        BROWSER_OPTIONS[DEFAULT_BROWSER_KEY],
+    )
 
     command = [
         sys.executable,
         "-m",
         "pytest",
-        "automation/tests/test_login.py",
-        "--browser-channel=chrome",
-        "--headed",
-        "-v",
-        "-s",
-        f"--html={report_paths['html_report']}",
-        "--self-contained-html",
+        "--collect-only",
+        "-q",
+        "--disable-warnings",
+        *browser_config["args"],
+        test_file,
     ]
 
+    result = subprocess.run(
+        command,
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    if result.returncode != 0:
+        error_output = (
+            result.stderr.strip()
+            or result.stdout.strip()
+            or "Pytest could not collect test cases."
+        )
+        raise RuntimeError(error_output[-3000:])
+
+    output = result.stdout + "\n" + result.stderr
+    node_ids = []
+
+    for line in output.splitlines():
+        match = re.search(r"<Function\s+(.+?)>", line.strip())
+        if match:
+            function_name = match.group(1).strip()
+            node_id = f"{test_file}::{function_name}"
+            if node_id not in node_ids:
+                node_ids.append(node_id)
+            continue
+
+        direct_match = re.match(
+            r"(automation/tests/[^ ]+\.py::[^ ]+)",
+            line.strip()
+        )
+        if direct_match:
+            node_id = direct_match.group(1)
+            if node_id not in node_ids:
+                node_ids.append(node_id)
+
+    if not node_ids:
+        raise RuntimeError(
+            "Pytest completed collection but no test cases "
+            "could be identified. Check the pytest collection output."
+        )
+
+    test_cases = []
+
+    for node_id in node_ids:
+        test_name = node_id.split("::", 1)[-1]
+        tc_match = re.search(r"TC\d+", test_name, re.IGNORECASE)
+
+        if tc_match:
+            case_number = tc_match.group(0).upper()
+            if "individual" in test_name.lower():
+                label = f"Individual - {case_number}"
+            elif "business" in test_name.lower():
+                label = f"Business - {case_number}"
+            else:
+                label = case_number
+        else:
+            readable_name = re.sub(r"\[[^\]]*\]", "", test_name)
+            readable_name = readable_name.replace("_", " ").strip()
+            label = readable_name.title()
+
+        test_cases.append({
+            "nodeid": node_id,
+            "label": label,
+        })
+
+    return test_cases
+
+
+# ==================================================
+# TEST CASES API
+# ==================================================
+
+@require_GET
+def test_cases(request, suite):
     try:
-        with open(log_path, "w") as log_file:
-            subprocess.Popen(
+        browser_key = request.GET.get("browser", DEFAULT_BROWSER_KEY).lower().strip()
+        if browser_key not in BROWSER_OPTIONS:
+            raise ValueError("Invalid browser selected.")
+        cases = _get_test_cases(suite, browser_key)
+        return JsonResponse({
+            "suite": suite,
+            "count": len(cases),
+            "test_cases": cases,
+        })
+    except (ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+        return JsonResponse({
+            "error": str(error),
+            "test_cases": [],
+        }, status=400)
+
+
+# ==================================================
+# EXECUTION STATUS
+# ==================================================
+
+def _write_execution_status(report_dir, status, message):
+    status_data = {
+        "status": status,
+        "message": message,
+        "updated_at": datetime.now(timezone.utc).isoformat(
+            timespec="seconds"
+        ).replace("+00:00", "Z"),
+        "timezone": "UTC",
+    }
+
+    status_path = report_dir / "status.json"
+    status_path.write_text(
+        json.dumps(status_data, indent=2),
+        encoding="utf-8"
+    )
+
+
+# ==================================================
+# MONITOR PYTEST PROCESS
+# ==================================================
+
+def _monitor_process(process, report_dir, suite_name, lock_file):
+    try:
+        return_code = process.wait()
+
+        if return_code == 0:
+            _write_execution_status(
+                report_dir,
+                "completed",
+                f"{suite_name} completed successfully."
+            )
+        else:
+            _write_execution_status(
+                report_dir,
+                "failed",
+                f"{suite_name} finished with errors. Exit code: {return_code}"
+            )
+    finally:
+        _release_execution_lock(lock_file)
+
+
+# ==================================================
+# START TEST EXECUTION
+# ==================================================
+
+def _start_test_execution(
+    request,
+    report_paths,
+    command,
+    suite_name,
+    lock_file,
+    browser_name=BROWSER_NAME,
+):
+    report_dir = report_paths["report_dir"]
+    log_path = report_dir / "execution.log"
+
+    try:
+        (report_dir / "suite_name.txt").write_text(
+            suite_name,
+            encoding="utf-8"
+        )
+
+        (report_dir / "browser.txt").write_text(
+            browser_name,
+            encoding="utf-8"
+        )
+
+        _write_execution_status(
+            report_dir,
+            "running",
+            f"Running {suite_name} in {browser_name}..."
+        )
+
+        log_file = open(log_path, "w", encoding="utf-8")
+
+        try:
+            process = subprocess.Popen(
                 command,
                 cwd=PROJECT_ROOT,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+        finally:
+            log_file.close()
+
+        monitor = threading.Thread(
+            target=_monitor_process,
+            args=(process, report_dir, suite_name, lock_file),
+            daemon=True,
+        )
+        monitor.start()
 
         messages.success(
             request,
-            f"Login tests started: {report_paths['report_dir'].name}"
+            f"{suite_name} started in {browser_name}: {report_dir.name}"
         )
 
     except Exception as error:
-
+        _write_execution_status(
+            report_dir,
+            "failed",
+            f"Could not start {suite_name}: {error}"
+        )
+        _release_execution_lock(lock_file)
         messages.error(
             request,
-            f"Could not start login tests: {error}"
+            f"Could not start {suite_name}: {error}"
         )
+
+
+# ==================================================
+# COMMON TEST SUITE RUNNER - MULTIPLE CASES
+# ==================================================
+
+def _run_suite(request, suite_key):
+    suite = TEST_SUITES.get(suite_key)
+
+    if suite is None:
+        messages.error(request, "Invalid test suite selected.")
+        return redirect("dashboard")
+
+    run_mode = request.POST.get("run_mode", "all")
+    test_file = suite["file"]
+    suite_name = suite["name"]
+    browser_config = _get_browser_config(request)
+    browser_key = request.POST.get(
+        "browser",
+        DEFAULT_BROWSER_KEY,
+    ).lower().strip()
+    if browser_key not in BROWSER_OPTIONS:
+        messages.error(request, "Invalid browser selected.")
+        return redirect("dashboard")
+
+    if run_mode == "single":
+        selected_node_ids = list(dict.fromkeys(
+            node_id.strip()
+            for node_id in request.POST.getlist("nodeids")
+            if node_id.strip()
+        ))
+
+        if not selected_node_ids:
+            messages.error(request, "Please select at least one test case.")
+            return redirect("dashboard")
+
+        try:
+            available_cases = _get_test_cases(suite_key, browser_key)
+        except Exception as error:
+            messages.error(request, f"Could not load test cases: {error}")
+            return redirect("dashboard")
+
+        valid_node_ids = {case["nodeid"] for case in available_cases}
+        if any(node_id not in valid_node_ids for node_id in selected_node_ids):
+            messages.error(
+                request,
+                "One or more selected test cases are invalid. "
+                "Please refresh the dashboard and try again."
+            )
+            return redirect("dashboard")
+
+        suite_name = f"{suite_name} - {len(selected_node_ids)} Selected Cases"
+        pytest_targets = selected_node_ids
+
+    elif run_mode == "all":
+        pytest_targets = [test_file]
+
+    else:
+        messages.error(request, "Invalid execution mode.")
+        return redirect("dashboard")
+
+    lock_file = _acquire_execution_lock()
+
+    if lock_file is None:
+        messages.error(
+            request,
+            "Another test execution is already running. Please wait."
+        )
+        return redirect("dashboard")
+
+    try:
+        report_paths = create_report_directory()
+
+        command = [
+            sys.executable,
+            "-m",
+            "pytest",
+            *pytest_targets,
+            *browser_config["args"],
+            "--headed",
+            "-v",
+            "-s",
+            f"--html={report_paths['html_report']}",
+            "--self-contained-html",
+        ]
+
+        _start_test_execution(
+            request,
+            report_paths,
+            command,
+            suite_name,
+            lock_file,
+            browser_name=browser_config["name"],
+        )
+
+    except Exception as error:
+        _release_execution_lock(lock_file)
+        messages.error(request, f"Could not start {suite_name}: {error}")
 
     return redirect("dashboard")
 
 
-def _format_execution_time(execution_id):
+@require_POST
+def run_login_tests(request):
+    return _run_suite(request, "login")
+
+
+@require_POST
+def run_signup_tests(request):
+    return _run_suite(request, "signup")
+
+
+@require_POST
+def run_reset_password_tests(request):
+    return _run_suite(request, "reset")
+
+
+# ==================================================
+# RUN ALL TEST SUITES
+# ==================================================
+
+@require_POST
+def run_all_suites(request):
+    lock_file = _acquire_execution_lock()
+
+    if lock_file is None:
+        messages.error(
+            request,
+            "Another test execution is already running. Please wait."
+        )
+        return redirect("dashboard")
+
     try:
-        started_at = datetime.strptime(
-            execution_id[:15], "%Y%m%d_%H%M%S"
-        ).replace(tzinfo=INDIA_TIMEZONE)
-    except ValueError:
-        return ""
+        report_paths = create_report_directory()
+        browser_key = request.POST.get(
+            "browser",
+            DEFAULT_BROWSER_KEY,
+        ).lower().strip()
+        if browser_key not in BROWSER_OPTIONS:
+            raise ValueError("Invalid browser selected.")
+        browser_config = BROWSER_OPTIONS[browser_key]
 
-    return started_at.strftime("%d %b %Y, %I:%M:%S %p IST")
+        test_files = [suite["file"] for suite in TEST_SUITES.values()]
+
+        command = [
+            sys.executable,
+            "-m",
+            "pytest",
+            *test_files,
+            *browser_config["args"],
+            "--headed",
+            "-v",
+            "-s",
+            f"--html={report_paths['html_report']}",
+            "--self-contained-html",
+        ]
+
+        _start_test_execution(
+            request,
+            report_paths,
+            command,
+            "All Suites",
+            lock_file,
+            browser_name=browser_config["name"],
+        )
+
+    except Exception as error:
+        _release_execution_lock(lock_file)
+        messages.error(request, f"Could not start All Suites: {error}")
+
+    return redirect("dashboard")
 
 
-# Open generated HTML report
-def view_html_report(request, execution_id):
+# ==================================================
+# EXECUTION LOCK & STATUS APIs
+# ==================================================
 
+@require_GET
+def execution_lock_status(request):
+    return JsonResponse({"running": _is_execution_running()})
+
+
+@require_GET
+def execution_status(request, execution_id):
     report_dir = _get_execution_directory(execution_id)
+    status_path = report_dir / "status.json"
 
+    if not status_path.is_file():
+        return JsonResponse({
+            "status": "unknown",
+            "message": "Execution status is not available yet."
+        })
+
+    try:
+        status_data = json.loads(status_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return JsonResponse({
+            "status": "unknown",
+            "message": "Could not read execution status."
+        }, status=500)
+
+    return JsonResponse(status_data)
+
+
+# ==================================================
+# REPORT ARTIFACT VIEWS
+# ==================================================
+
+def view_html_report(request, execution_id):
+    report_dir = _get_execution_directory(execution_id)
     html_files = (
         report_dir / "html" / "report.html",
         report_dir / "html" / f"{execution_id}.html",
     )
-    report_path = next((path for path in html_files if path.is_file()), None)
+    report_path = next(
+        (
+            path
+            for path in html_files
+            if path.is_file() and not path.is_symlink()
+        ),
+        None,
+    )
+
+    if report_path is None:
+        report_path = next(
+            (
+                path
+                for kind, path in _get_archived_artifacts(execution_id)
+                if kind == "html"
+            ),
+            None,
+        )
 
     if report_path is None:
         raise Http404("Report not found")
 
-    return FileResponse(
-        open(report_path, "rb"),
-        content_type="text/html"
-    )
+    return FileResponse(open(report_path, "rb"), content_type="text/html")
 
 
-# Open generated PDF report
 def view_pdf_report(request, execution_id):
-
     report_dir = _get_execution_directory(execution_id)
     report_path = report_dir / "pdf" / "report.pdf"
 
-    if not report_path.is_file():
+    if not report_path.is_file() or report_path.is_symlink():
+        report_path = next(
+            (
+                path
+                for kind, path in _get_archived_artifacts(execution_id)
+                if kind == "pdf"
+            ),
+            None,
+        )
+
+    if report_path is None or not report_path.is_file():
         raise Http404("PDF report not found")
 
+    return FileResponse(open(report_path, "rb"), content_type="application/pdf")
+
+
+def view_trace(request, execution_id):
+    report_dir = _get_execution_directory(execution_id)
+    traces_dir = report_dir / "traces"
+    trace_path = traces_dir / "combined_trace.zip"
+
+    if (
+        traces_dir.is_symlink()
+        or trace_path.is_symlink()
+        or not trace_path.is_file()
+    ):
+        raise Http404("Playwright trace not found")
+
+    trace_path = trace_path.resolve()
+
+    if trace_path.parent != traces_dir.resolve() or not trace_path.is_file():
+        raise Http404("Playwright trace not found")
+
     return FileResponse(
-        open(report_path, "rb"),
-        content_type="application/pdf"
+        open(trace_path, "rb"),
+        as_attachment=True,
+        filename=f"{execution_id}_trace.zip",
+        content_type="application/zip",
     )
 
 
@@ -186,14 +1080,12 @@ def view_screenshots(request, execution_id):
         raise Http404("Screenshots not found")
 
     screenshots = []
+
     if screenshots_dir.is_dir():
         screenshots = [
             {
                 "name": path.stem,
-                "url": reverse(
-                    "view_screenshot",
-                    args=(execution_id, path.name),
-                ),
+                "url": reverse("view_screenshot", args=(execution_id, path.name)),
             }
             for path in sorted(screenshots_dir.glob("*.png"))
             if path.is_file() and not path.is_symlink()
@@ -219,10 +1111,8 @@ def view_screenshot(request, execution_id, filename):
         raise Http404("Screenshot not found")
 
     screenshot_path = screenshot_path.resolve()
-    if (
-        screenshot_path.parent != screenshots_dir.resolve()
-        or not screenshot_path.is_file()
-    ):
+
+    if screenshot_path.parent != screenshots_dir.resolve() or not screenshot_path.is_file():
         raise Http404("Screenshot not found")
 
     return FileResponse(open(screenshot_path, "rb"), content_type="image/png")
@@ -236,19 +1126,158 @@ def _get_execution_directory(execution_id):
         raise Http404("Test run not found")
 
     execution_dir = execution_path.resolve()
+
     if execution_dir.parent != reports_root or not execution_dir.is_dir():
         raise Http404("Test run not found")
 
     return execution_dir
 
 
+def _cleanup_archive_run_directories(execution_id, delete_files=False):
+    if ARCHIVE_ROOT.is_symlink():
+        raise Http404("Archived report not found")
+    for kind in ("html", "pdf"):
+        kind_dir = ARCHIVE_ROOT / kind
+        archived_run_dir = kind_dir / execution_id
+        if kind_dir.is_symlink() or archived_run_dir.is_symlink():
+            raise Http404("Archived report not found")
+        if archived_run_dir.is_dir():
+            resolved_run_dir = archived_run_dir.resolve()
+            if resolved_run_dir.parent != kind_dir.resolve():
+                raise Http404("Archived report not found")
+            if delete_files:
+                shutil.rmtree(resolved_run_dir)
+            else:
+                archived_run_dir.rmdir()
+
+
+@require_POST
+def restore_archived_report(request, execution_id):
+    artifacts = _get_archived_artifacts(execution_id)
+    if not artifacts:
+        messages.error(request, "No archived report files were found to restore.")
+        return redirect(f"{reverse('dashboard')}?tab=bin")
+
+    report_path = REPORTS_ROOT / execution_id
+    if report_path.is_symlink():
+        raise Http404("Test run not found")
+    if report_path.exists() and not report_path.is_dir():
+        raise Http404("Test run not found")
+    report_path.mkdir(parents=True, exist_ok=True)
+    report_dir = _get_execution_directory(execution_id)
+
+    destinations = [
+        (source, report_dir / kind / source.name)
+        for kind, source in artifacts
+    ]
+    if any(
+        destination.exists()
+        or destination.is_symlink()
+        or destination.parent.is_symlink()
+        or destination.parent.resolve().parent != report_dir.resolve()
+        for _, destination in destinations
+    ):
+        messages.error(
+            request,
+            "A report file already exists in Active Reports; nothing was restored.",
+        )
+        return redirect(f"{reverse('dashboard')}?tab=bin")
+
+    moved = []
+    try:
+        for source, destination in destinations:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(destination))
+            moved.append((source, destination))
+            destination.touch()
+        _cleanup_archive_run_directories(execution_id)
+    except OSError:
+        logging.exception("Could not restore archived report run %s", execution_id)
+        for source, destination in reversed(moved):
+            try:
+                source.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(destination), str(source))
+            except OSError:
+                logging.exception(
+                    "Could not roll back restored report file %s",
+                    destination,
+                )
+        messages.error(request, "Could not restore the archived report files.")
+        return redirect(f"{reverse('dashboard')}?tab=bin")
+
+    messages.success(
+        request,
+        "Report restored. Its 30-day retention period starts again from now.",
+    )
+    return redirect("dashboard")
+
+
+@require_POST
+def delete_archived_report(request, execution_id):
+    artifacts = _get_archived_artifacts(execution_id)
+    if not artifacts:
+        messages.error(request, "No archived report files were found to delete.")
+        return redirect(f"{reverse('dashboard')}?tab=bin")
+
+    report_path = REPORTS_ROOT / execution_id
+    if report_path.is_symlink():
+        raise Http404("Test run not found")
+    if report_path.exists():
+        report_dir = _get_execution_directory(execution_id)
+        status_path = report_dir / "status.json"
+        if status_path.is_file():
+            try:
+                status_data = json.loads(status_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                logging.exception(
+                    "Could not read status for archived report run %s",
+                    execution_id,
+                )
+                messages.error(request, "Could not verify the report run status.")
+                return redirect(f"{reverse('dashboard')}?tab=bin")
+            if status_data.get("status") == "running":
+                messages.error(
+                    request,
+                    "A running report cannot be permanently deleted.",
+                )
+                return redirect(f"{reverse('dashboard')}?tab=bin")
+
+    try:
+        _cleanup_archive_run_directories(execution_id, delete_files=True)
+        if report_path.exists():
+            shutil.rmtree(report_path)
+    except OSError:
+        logging.exception("Could not permanently delete report run %s", execution_id)
+        messages.error(request, "Could not permanently delete the archived report.")
+        return redirect(f"{reverse('dashboard')}?tab=bin")
+
+    messages.success(request, f"Report run {execution_id} was permanently deleted.")
+    return redirect(f"{reverse('dashboard')}?tab=bin")
+
+
 @require_POST
 def delete_test_run(request, execution_id):
     report_dir = _get_execution_directory(execution_id)
+    status_path = report_dir / "status.json"
+
+    if status_path.is_file():
+        try:
+            status_data = json.loads(status_path.read_text(encoding="utf-8"))
+            if status_data.get("status") == "running":
+                messages.error(
+                    request,
+                    "This test execution is still running. "
+                    "Try again after it finishes."
+                )
+                return redirect("dashboard")
+        except (OSError, ValueError):
+            pass
 
     shutil.rmtree(report_dir)
+
     messages.success(
         request,
-        f"Deleted login test run {execution_id} and all its artifacts."
+        f"Deleted test run {execution_id} and all its artifacts."
     )
+
     return redirect("dashboard")

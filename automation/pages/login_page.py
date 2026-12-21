@@ -22,8 +22,12 @@ class LoginPage:
     def __init__(self, page: Page):
         self.page = page
 
-    def open(self, url=LOGIN_URL):
-        self.page.goto(url)
+    def open(self, url):
+        self.page.goto(
+        url,
+        wait_until="domcontentloaded",
+        timeout=60000
+    )
 
     def click_forgot_password(self):
         self.page.get_by_text(

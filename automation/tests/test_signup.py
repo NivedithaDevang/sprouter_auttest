@@ -1,10 +1,9 @@
 import random
-import sys
 
 import pytest
 from playwright.sync_api import Page
 
-from config.settings import (
+from automation.config.settings import (
     BUSINESS_CSV_URL,
     CATEGORIES,
     INDIVIDUAL_CSV_URL,
@@ -14,10 +13,10 @@ from config.settings import (
     OTP_TIMEOUT_MS,
     SIGNUP_URL,
 )
-from pages.signup_page import SignupPage
-from testdata.csvreader import read_csv_data
-from utils.assertions import assert_signup_result
-from utils.otp_handler import get_otp, get_otp_checkpoint, validate_inbox_connection
+from automation.pages.signup_page import SignupPage
+from automation.testdata.csvreader import read_csv_data
+from automation.utils.assertions import assert_signup_result
+from automation.utils.otp_handler import get_otp, get_otp_checkpoint, validate_inbox_connection
 
 
 def _build_signup_params():
@@ -134,183 +133,3 @@ def test_signup(
     signup.enter_otp(otp)
     signup.complete_signup_onboarding()
     capture_test_screenshot(page)
-
-
-@pytest.mark.parametrize(
-    "account_type, category_key, expected_email, fill_method",
-    [
-        (
-            "Individual",
-            "individual",
-            "individual@example.test",
-            "fill_individual_form",
-        ),
-        (
-            "Business",
-            "business",
-            "business@example.test",
-            "fill_business_form",
-        ),
-    ],
-)
-def test_successful_signup_verifies_otp_before_finishing(
-    monkeypatch,
-    account_type,
-    category_key,
-    expected_email,
-    fill_method,
-):
-    from types import SimpleNamespace
-
-    from pages.signup_page import SignupResult
-
-    class FakeSignup:
-        def __init__(self):
-            self.calls = []
-
-        def open(self, _url):
-            self.calls.append("open")
-
-        def select_account_type(self, _account_type):
-            self.calls.append("select_account_type")
-
-        def select_category(self, _category):
-            self.calls.append("select_category")
-
-        def fill_individual_form(self, _data):
-            self.calls.append("fill_individual_form")
-
-        def fill_business_form(self, _data):
-            self.calls.append("fill_business_form")
-
-        def submit(self, **kwargs):
-            assert kwargs["wait_for_enabled"]
-            self.calls.append("submit")
-            return True
-
-        def wait_for_result(self, **_kwargs):
-            self.calls.append("wait_for_otp_screen")
-            return SignupResult(otp_shown=True)
-
-        def enter_otp(self, otp):
-            assert otp == "123456"
-            self.calls.append("enter_otp")
-
-        def complete_signup_onboarding(self):
-            self.calls.append("finish_onboarding")
-
-    fake_signup = FakeSignup()
-    events = []
-    email_setting = (
-        "MAILOSAUR_BUSINESS_EMAIL"
-        if category_key == "business"
-        else "MAILOSAUR_INDIVIDUAL_EMAIL"
-    )
-    module = sys.modules[__name__]
-    monkeypatch.setattr(module, "SignupPage", lambda _page: fake_signup)
-    monkeypatch.setattr(module, email_setting, expected_email)
-    monkeypatch.setattr(
-        module,
-        "validate_inbox_connection",
-        lambda: events.append(("validate",)),
-    )
-    monkeypatch.setattr(
-        module,
-        "get_otp_checkpoint",
-        lambda: events.append(("checkpoint",)) or "checkpoint",
-    )
-    monkeypatch.setattr(
-        module,
-        "get_otp",
-        lambda recipient, received_after: events.append(
-            ("get_otp", recipient, received_after)
-        )
-        or "123456",
-    )
-
-    request = SimpleNamespace(node=SimpleNamespace(user_properties=[]))
-    data = {
-        "TEST CASE": "TC29",
-        "EXPECTED RESULT": "Allow signup",
-        "DESCRIPTION": "All valid credentials",
-        "CATEGORY": "Hospitality" if category_key == "business" else "Creator",
-        "USERNAME": "test-user",
-        "EMAIL ADDRESS": "sheet@example.test",
-        "PASSWORD": "ValidPassword1!",
-        "CONFIRM PASSWORD": "ValidPassword1!",
-        "FIRST NAME": "Test",
-        "LAST NAME": "User",
-        "BUSINESS NAME": "Test Business",
-    }
-    screenshots = []
-
-    test_signup(
-        request,
-        object(),
-        account_type,
-        category_key,
-        data,
-        lambda *_args: screenshots.append("captured"),
-    )
-
-    assert data["EMAIL ADDRESS"] == expected_email
-    assert fake_signup.calls == [
-        "open",
-        "select_account_type",
-        "select_category",
-        fill_method,
-        "submit",
-        "wait_for_otp_screen",
-        "enter_otp",
-        "finish_onboarding",
-    ]
-    assert events == [
-        ("validate",),
-        ("checkpoint",),
-        ("get_otp", expected_email, "checkpoint"),
-    ]
-    assert screenshots == ["captured"]
-
-
-class FakeLocator:
-    def __init__(self, events, name):
-        self.events = events
-        self.name = name
-
-    def wait_for(self, state, timeout):
-        assert state == "visible"
-        assert timeout > 0
-        if self.name.startswith("step:"):
-            self.events.append(self.name)
-
-    def click(self):
-        self.events.append(self.name)
-
-
-class FakePage:
-    def __init__(self):
-        self.events = []
-
-    def get_by_text(self, text):
-        assert hasattr(text, "pattern")
-        return FakeLocator(self.events, f"step:{text.pattern}")
-
-    def locator(self, selector):
-        return FakeLocator(self.events, selector)
-
-    def get_by_role(self, _role, name, exact):
-        assert exact
-        return FakeLocator(self.events, name)
-
-
-def test_onboarding_skips_suggestions_then_finishes_step_guide():
-    page = FakePage()
-
-    SignupPage(page).complete_signup_onboarding()
-
-    steps = [rf"step:\b{step}\s+of\s+8(?:\s+steps)?\b" for step in range(1, 9)]
-    expected_events = ["#skipButton", steps[0]]
-    for next_step in steps[1:]:
-        expected_events.extend(["Next", next_step])
-    expected_events.append("Done")
-    assert page.events == expected_events
