@@ -89,6 +89,23 @@
                                     <p><strong>Run time:</strong> {{ report.started_at }}</p>
                                 {% endif %}
 
+                                {% if report.summary %}
+                                    <p>
+                                        <strong>Result:</strong>
+                                        <span class="{% if report.summary.verdict == 'PASSED' %}status-passed{% else %}status-failed{% endif %}">
+                                            {{ report.summary.verdict }}
+                                        </span>
+                                    </p>
+                                    <p>
+                                        <strong>Tests:</strong>
+                                        {{ report.summary.passed }} passed,
+                                        {{ report.summary.failed }} failed,
+                                        {{ report.summary.skipped }} skipped
+                                    </p>
+                                {% else %}
+                                    <p class="empty-state">Test result summary will appear when execution finishes.</p>
+                                {% endif %}
+
                             </div>
 
                             <div class="report-actions">
