@@ -60,8 +60,18 @@ def dashboard(request):
                     else []
                 )
 
+                summary_path = folder / "summary.json"
+                summary = {}
+                if summary_path.is_file():
+                    try:
+                        import json
+                        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        summary = {}
+
                 reports.append({
                     "execution_id": folder.name,
+                    "summary": summary,
                     "started_at": _format_execution_time(folder.name),
                     "html_available": any(path.is_file() for path in html_files),
                     "pdf_available": pdf_file.is_file(),
