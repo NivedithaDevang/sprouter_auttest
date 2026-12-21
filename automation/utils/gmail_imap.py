@@ -1,6 +1,5 @@
 import html
 import imaplib
-import os
 import re
 import ssl
 import time
@@ -12,10 +11,12 @@ from urllib.parse import urljoin, urlsplit
 
 import certifi
 
-from automation.config.settings import (
+from config.settings import (
     IMAP_FOLDER,
     IMAP_HOST,
+    IMAP_PASSWORD,
     IMAP_PORT,
+    IMAP_USERNAME,
     RESET_LINK_TEXT_REGEX,
     RESET_IMAP_PASSWORD,
     RESET_IMAP_USERNAME,
@@ -149,8 +150,8 @@ class GmailIMAPInbox:
         if not self.email_address:
             raise ValueError("The test case must provide an email address")
 
-        username = RESET_IMAP_USERNAME or os.getenv("IMAP_USERNAME") or self.email_address
-        password = RESET_IMAP_PASSWORD or os.getenv("IMAP_PASSWORD", "")
+        username = RESET_IMAP_USERNAME or IMAP_USERNAME or self.email_address
+        password = RESET_IMAP_PASSWORD or IMAP_PASSWORD
         if not password:
             raise RuntimeError(
                 "RESET_IMAP_PASSWORD is required to read the reset email. "

@@ -7,7 +7,7 @@ from html.parser import HTMLParser
 from mailosaur import MailosaurClient
 from mailosaur.models import SearchCriteria
 
-from automation.config.settings import MAILOSAUR_SERVER_ID, OTP_TIMEOUT_MS
+from config.settings import MAILOSAUR_SERVER_ID, OTP_TIMEOUT_MS
 
 DEFAULT_OTP_PATTERN = (
     r"(?:verification[\s-]+code|one[\s-]?time[\s-]+password|otp|code)"

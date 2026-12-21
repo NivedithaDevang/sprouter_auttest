@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import automation.utils.otp_handler as otp_handler
+import utils.otp_handler as otp_handler
 
 
 def _message(*, sender="otp@example.test", subject="Email verification", text=None):

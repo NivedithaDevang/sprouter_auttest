@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, expect
 
-from automation.config.settings import (
+from config.settings import (
     DEFAULT_TIMEOUT_MS,
     ERROR_READ_TIMEOUT_MS,
     ERROR_SELECTORS,

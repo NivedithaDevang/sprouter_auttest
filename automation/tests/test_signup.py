@@ -4,7 +4,7 @@ import sys
 import pytest
 from playwright.sync_api import Page
 
-from automation.config.settings import (
+from config.settings import (
     BUSINESS_CSV_URL,
     CATEGORIES,
     INDIVIDUAL_CSV_URL,
@@ -14,14 +14,10 @@ from automation.config.settings import (
     OTP_TIMEOUT_MS,
     SIGNUP_URL,
 )
-from automation.pages.signup_page import SignupPage
-from automation.testdata.csvreader import read_csv_data
-from automation.utils.assertions import assert_signup_result
-from automation.utils.otp_handler import (
-    get_otp,
-    get_otp_checkpoint,
-    validate_inbox_connection,
-)
+from pages.signup_page import SignupPage
+from testdata.csvreader import read_csv_data
+from utils.assertions import assert_signup_result
+from utils.otp_handler import get_otp, get_otp_checkpoint, validate_inbox_connection
 
 
 def _build_signup_params():
@@ -166,7 +162,7 @@ def test_successful_signup_verifies_otp_before_finishing(
 ):
     from types import SimpleNamespace
 
-    from automation.pages.signup_page import SignupResult
+    from pages.signup_page import SignupResult
 
     class FakeSignup:
         def __init__(self):

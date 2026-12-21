@@ -4,11 +4,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
-from automation.config.settings import (
-    ERROR_READ_TIMEOUT_MS,
-    ERROR_SELECTORS,
-    ERROR_TIMEOUT_MS,
-)
+from config.settings import ERROR_READ_TIMEOUT_MS, ERROR_SELECTORS, ERROR_TIMEOUT_MS
 
 
 @dataclass

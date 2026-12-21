@@ -30,5 +30,3 @@ playwright-report/
 .idea/
 
 settings.py
-
-!templates/*.html

@@ -1,6 +1,6 @@
 from email.message import EmailMessage
 
-from automation.utils.gmail_imap import _extract_reset_link
+from utils.gmail_imap import _extract_reset_link
 
 
 def test_extract_reset_link_from_gmail_message():

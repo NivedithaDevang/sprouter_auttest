@@ -1,17 +1,17 @@
 import pytest
 from playwright.sync_api import BrowserContext, Page
 
-from automation.config.settings import (
+from config.settings import (
     DEFAULT_TIMEOUT_MS,
     LOGIN_URL,
     PASSWORD_RESET_URL,
     RESET_EMAIL,
     RESET_PASSWORD_CSV_URL,
 )
-from automation.pages.login_page import LoginPage
-from automation.pages.reset_password_page import ResetPasswordPage
-from automation.testdata.csvreader import read_csv_data
-from automation.utils.gmail_imap import GmailIMAPInbox
+from pages.login_page import LoginPage
+from pages.reset_password_page import ResetPasswordPage
+from testdata.csvreader import read_csv_data
+from utils.gmail_imap import GmailIMAPInbox
 
 
 def _expects_reset_success(data):
