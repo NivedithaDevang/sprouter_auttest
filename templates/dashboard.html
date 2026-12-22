@@ -14,7 +14,7 @@
         rel="stylesheet"
     >
 
-    <link rel="stylesheet" href="{% static 'css/dashboard.css' %}?v=11">
+    <link rel="stylesheet" href="{% static 'css/dashboard.css' %}?v=12">
 </head>
 
 <body>
@@ -143,21 +143,9 @@
                                 Run Particular Test Cases
                             </label>
 
-                            <div class="test-case-selection">
-                                <label>Select Login Test Cases</label>
-
-                                <div class="case-selection-actions">
-                                    <button type="button" class="select-all-cases">Select All</button>
-                                    <button type="button" class="clear-all-cases">Clear All</button>
-                                </div>
-
-                                <div class="test-case-list">
-                                    <span class="case-loading">
-                                        Select an execution mode to load test cases.
-                                    </span>
-                                </div>
-
-                                <span class="case-count"></span>
+                            <div class="selected-cases-summary" hidden>
+                                <span class="selected-cases-text">0 cases selected</span>
+                                <button type="button" class="edit-cases-btn">Edit</button>
                             </div>
                         </div>
 
@@ -206,21 +194,9 @@
                                 Run Particular Test Cases
                             </label>
 
-                            <div class="test-case-selection">
-                                <label>Select Signup Test Cases</label>
-
-                                <div class="case-selection-actions">
-                                    <button type="button" class="select-all-cases">Select All</button>
-                                    <button type="button" class="clear-all-cases">Clear All</button>
-                                </div>
-
-                                <div class="test-case-list">
-                                    <span class="case-loading">
-                                        Select an execution mode to load test cases.
-                                    </span>
-                                </div>
-
-                                <span class="case-count"></span>
+                            <div class="selected-cases-summary" hidden>
+                                <span class="selected-cases-text">0 cases selected</span>
+                                <button type="button" class="edit-cases-btn">Edit</button>
                             </div>
                         </div>
 
@@ -267,21 +243,9 @@
                                 Run Particular Test Cases
                             </label>
 
-                            <div class="test-case-selection">
-                                <label>Select Reset Password Test Cases</label>
-
-                                <div class="case-selection-actions">
-                                    <button type="button" class="select-all-cases">Select All</button>
-                                    <button type="button" class="clear-all-cases">Clear All</button>
-                                </div>
-
-                                <div class="test-case-list">
-                                    <span class="case-loading">
-                                        Select an execution mode to load test cases.
-                                    </span>
-                                </div>
-
-                                <span class="case-count"></span>
+                            <div class="selected-cases-summary" hidden>
+                                <span class="selected-cases-text">0 cases selected</span>
+                                <button type="button" class="edit-cases-btn">Edit</button>
                             </div>
                         </div>
 
@@ -432,7 +396,7 @@
                         <div class="report-card
                             {% if report.status == 'failed' %}border-failed
                             {% elif report.status == 'completed' %}border-passed
-                            {% elif report.status == 'running' %}border-running
+                            {% elif report.status == 'running' or report.status == 'stopping' %}border-running
                             {% endif %}
                         ">
                             <div class="report-main">
@@ -447,10 +411,14 @@
                                     >
                                         {% if report.status == "running" %}
                                             <span class="pill pill-running">RUNNING</span>
+                                        {% elif report.status == "stopping" %}
+                                            <span class="pill pill-running">STOPPING</span>
                                         {% elif report.status == "completed" %}
                                             <span class="pill pill-passed">COMPLETED</span>
                                         {% elif report.status == "failed" %}
                                             <span class="pill pill-failed">FAILED</span>
+                                        {% elif report.status == "stopped" %}
+                                            <span class="pill pill-neutral">STOPPED</span>
                                         {% else %}
                                             <span class="pill pill-neutral">UNKNOWN</span>
                                         {% endif %}
@@ -505,6 +473,18 @@
 
                             <!-- REPORT ACTIONS -->
                             <div class="report-actions">
+                                {% if not is_archive_tab and report.status == "running" %}
+                                    <form
+                                        method="POST"
+                                        action="{% url 'stop_execution' report.execution_id %}"
+                                    >
+                                        {% csrf_token %}
+                                        <button type="submit" class="btn-danger">
+                                            STOP RUNNING
+                                        </button>
+                                    </form>
+                                {% endif %}
+
                                 {% if report.html_available %}
                                     <a
                                         href="{% url 'view_html_report' report.execution_id %}"
@@ -625,6 +605,32 @@
 
 </div>
 
+<!-- TEST CASE SELECTION MODAL -->
+<div id="testCaseModal" class="modal-overlay" aria-hidden="true">
+    <div class="modal-card modal-card-lg">
+        <div class="modal-header">
+            <h3 id="testCaseModalTitle">Select Test Cases</h3>
+            <button type="button" id="closeTestCaseModal" class="modal-close" aria-label="Close">&times;</button>
+        </div>
+        <p class="modal-subtitle">Choose the test cases you want to execute:</p>
+
+        <div class="case-selection-actions modal-case-actions">
+            <button type="button" id="modalSelectAll" class="select-all-cases">Select All</button>
+            <button type="button" id="modalClearAll" class="clear-all-cases">Clear All</button>
+            <span id="modalCaseCount" class="case-count"></span>
+        </div>
+
+        <div id="modalCaseList" class="test-case-list modal-case-list">
+            <span class="case-loading">Fetching test cases from pytest...</span>
+        </div>
+
+        <div class="modal-footer">
+            <button type="button" id="cancelTestCaseModal" class="btn-secondary">Cancel</button>
+            <button type="button" id="confirmTestCaseModal" class="btn-primary">Done</button>
+        </div>
+    </div>
+</div>
+
 <!-- BROWSER SELECTION MODAL -->
 <div id="browserModal" class="modal-overlay" aria-hidden="true">
     <div class="modal-card">
@@ -648,128 +654,181 @@
 </div>
 
 <script>
-    // ==================================================
-    // DYNAMIC TEST CASE CHECKBOXES
-    // ==================================================
+    const testCaseModal = document.getElementById("testCaseModal");
+    const testCaseModalTitle = document.getElementById("testCaseModalTitle");
+    const modalCaseList = document.getElementById("modalCaseList");
+    const modalCaseCount = document.getElementById("modalCaseCount");
+    const modalSelectAll = document.getElementById("modalSelectAll");
+    const modalClearAll = document.getElementById("modalClearAll");
+    const closeTestCaseModal = document.getElementById("closeTestCaseModal");
+    const cancelTestCaseModal = document.getElementById("cancelTestCaseModal");
+    const confirmTestCaseModal = document.getElementById("confirmTestCaseModal");
+
+    let activeSuiteForm = null;
+    const suiteCache = new WeakMap();
+    const suiteSelected = new WeakMap();
+
+    function getModalCheckboxes() {
+        return Array.from(modalCaseList.querySelectorAll('input[name="modal_nodeids"]'));
+    }
+
+    function updateModalCount() {
+        const boxes = getModalCheckboxes();
+        const count = boxes.filter((cb) => cb.checked).length;
+        modalCaseCount.textContent = `${count} of ${boxes.length} selected`;
+    }
+
+    function syncHiddenInputs(form, selectedIds) {
+        form.querySelectorAll('input[name="nodeids"]').forEach((el) => el.remove());
+
+        selectedIds.forEach((nodeid) => {
+            const input = document.createElement("input");
+            input.type = "hidden";
+            input.name = "nodeids";
+            input.value = nodeid;
+            form.appendChild(input);
+        });
+
+        const summary = form.querySelector(".selected-cases-summary");
+        const summaryText = form.querySelector(".selected-cases-text");
+        if (summary && summaryText) {
+            summary.hidden = false;
+            summaryText.textContent = `${selectedIds.length} case${selectedIds.length !== 1 ? "s" : ""} selected`;
+        }
+    }
+
+    function renderCasesInModal(testCases, selectedIds) {
+        modalCaseList.innerHTML = "";
+
+        testCases.forEach((testCase) => {
+            const label = document.createElement("label");
+            label.className = "test-case-item";
+
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.name = "modal_nodeids";
+            checkbox.value = testCase.nodeid;
+            checkbox.checked = selectedIds.includes(testCase.nodeid);
+            checkbox.addEventListener("change", updateModalCount);
+
+            const text = document.createElement("span");
+            text.textContent = testCase.label;
+
+            label.appendChild(checkbox);
+            label.appendChild(text);
+            modalCaseList.appendChild(label);
+        });
+
+        updateModalCount();
+    }
+
+    async function openTestCaseModal(form) {
+        activeSuiteForm = form;
+        const suiteTitle = form.closest(".module-card").querySelector("h3").textContent;
+        testCaseModalTitle.textContent = `Select ${suiteTitle} Cases`;
+        testCaseModal.classList.add("visible");
+        testCaseModal.setAttribute("aria-hidden", "false");
+
+        const selectedIds = suiteSelected.get(form) || [];
+
+        if (suiteCache.has(form)) {
+            renderCasesInModal(suiteCache.get(form), selectedIds);
+            return;
+        }
+
+        modalCaseList.innerHTML = `<span class="case-loading">Fetching test cases from pytest...</span>`;
+        modalCaseCount.textContent = "";
+
+        try {
+            const response = await fetch(form.dataset.caseUrl);
+            const data = await response.json();
+
+            if (!response.ok) {
+                throw new Error(data.error || "Could not load test cases.");
+            }
+            if (!data.test_cases || data.test_cases.length === 0) {
+                throw new Error("No test cases were found.");
+            }
+
+            suiteCache.set(form, data.test_cases);
+            renderCasesInModal(data.test_cases, selectedIds);
+        } catch (error) {
+            modalCaseList.innerHTML = "";
+            const err = document.createElement("span");
+            err.className = "case-error";
+            err.textContent = error.message;
+            modalCaseList.appendChild(err);
+        }
+    }
+
+    function hideTestCaseModal() {
+        testCaseModal.classList.remove("visible");
+        testCaseModal.setAttribute("aria-hidden", "true");
+        activeSuiteForm = null;
+    }
+
+    modalSelectAll.addEventListener("click", () => {
+        getModalCheckboxes().forEach((cb) => (cb.checked = true));
+        updateModalCount();
+    });
+
+    modalClearAll.addEventListener("click", () => {
+        getModalCheckboxes().forEach((cb) => (cb.checked = false));
+        updateModalCount();
+    });
+
+    confirmTestCaseModal.addEventListener("click", () => {
+        if (!activeSuiteForm) return;
+        const selectedIds = getModalCheckboxes()
+            .filter((cb) => cb.checked)
+            .map((cb) => cb.value);
+
+        suiteSelected.set(activeSuiteForm, selectedIds);
+        syncHiddenInputs(activeSuiteForm, selectedIds);
+        hideTestCaseModal();
+    });
+
+    closeTestCaseModal.addEventListener("click", hideTestCaseModal);
+    cancelTestCaseModal.addEventListener("click", hideTestCaseModal);
+    testCaseModal.addEventListener("click", (e) => {
+        if (e.target === testCaseModal) hideTestCaseModal();
+    });
+
     document.querySelectorAll(".suite-form").forEach((form) => {
         const radioButtons = form.querySelectorAll('input[name="run_mode"]');
-        const selectionBox = form.querySelector(".test-case-selection");
-        const caseList = form.querySelector(".test-case-list");
-        const caseCount = form.querySelector(".case-count");
-        const selectAllButton = form.querySelector(".select-all-cases");
-        const clearAllButton = form.querySelector(".clear-all-cases");
-
-        let casesLoaded = false;
-        let loadingCases = false;
-
-        function getCheckboxes() {
-            return caseList.querySelectorAll('input[name="nodeids"]');
-        }
-
-        function updateSelectedCount() {
-            const checkboxes = Array.from(getCheckboxes());
-            const selectedCount = checkboxes.filter((checkbox) => checkbox.checked).length;
-            caseCount.textContent = `${selectedCount} of ${checkboxes.length} test cases selected`;
-        }
-
-        async function loadTestCases() {
-            if (casesLoaded || loadingCases) {
-                return;
-            }
-
-            loadingCases = true;
-            caseList.innerHTML = `<span class="case-loading">Fetching test cases from pytest...</span>`;
-            caseCount.textContent = "";
-
-            try {
-                const response = await fetch(form.dataset.caseUrl);
-                const data = await response.json();
-
-                if (!response.ok) {
-                    throw new Error(data.error || "Could not load test cases.");
-                }
-
-                if (!data.test_cases || data.test_cases.length === 0) {
-                    throw new Error("No test cases were found.");
-                }
-
-                caseList.innerHTML = "";
-
-                data.test_cases.forEach((testCase) => {
-                    const label = document.createElement("label");
-                    label.className = "test-case-item";
-
-                    const checkbox = document.createElement("input");
-                    checkbox.type = "checkbox";
-                    checkbox.name = "nodeids";
-                    checkbox.value = testCase.nodeid;
-                    checkbox.addEventListener("change", updateSelectedCount);
-
-                    const text = document.createElement("span");
-                    text.textContent = testCase.label;
-
-                    label.appendChild(checkbox);
-                    label.appendChild(text);
-                    caseList.appendChild(label);
-                });
-
-                casesLoaded = true;
-                updateSelectedCount();
-            } catch (error) {
-                caseList.innerHTML = "";
-                const errorMessage = document.createElement("span");
-                errorMessage.className = "case-error";
-                errorMessage.textContent = error.message;
-                caseList.appendChild(errorMessage);
-            } finally {
-                loadingCases = false;
-            }
-        }
-
-        selectAllButton.addEventListener("click", () => {
-            getCheckboxes().forEach((checkbox) => {
-                checkbox.checked = true;
-            });
-            updateSelectedCount();
-        });
-
-        clearAllButton.addEventListener("click", () => {
-            getCheckboxes().forEach((checkbox) => {
-                checkbox.checked = false;
-            });
-            updateSelectedCount();
-        });
+        const editBtn = form.querySelector(".edit-cases-btn");
+        const summary = form.querySelector(".selected-cases-summary");
 
         radioButtons.forEach((radio) => {
             radio.addEventListener("change", () => {
                 const selectedMode = form.querySelector('input[name="run_mode"]:checked').value;
-
                 if (selectedMode === "single") {
-                    selectionBox.classList.add("visible");
-                    loadTestCases();
+                    openTestCaseModal(form);
                 } else {
-                    selectionBox.classList.remove("visible");
+                    if (summary) summary.hidden = true;
+                    form.querySelectorAll('input[name="nodeids"]').forEach((el) => el.remove());
+                    suiteSelected.delete(form);
                 }
             });
         });
 
+        if (editBtn) {
+            editBtn.addEventListener("click", () => openTestCaseModal(form));
+        }
+
         form.addEventListener("submit", (event) => {
             const selectedMode = form.querySelector('input[name="run_mode"]:checked').value;
-
             if (selectedMode === "single") {
-                const selectedCases = Array.from(getCheckboxes()).filter((checkbox) => checkbox.checked);
-
-                if (selectedCases.length === 0) {
+                const selectedIds = suiteSelected.get(form) || [];
+                if (selectedIds.length === 0) {
                     event.preventDefault();
                     alert("Please select at least one test case.");
+                    openTestCaseModal(form);
                 }
             }
         });
     });
 
-    // ==================================================
-    // BROWSER SELECTION POPUP
-    // ==================================================
     const browserModal = document.getElementById("browserModal");
     const closeBrowserModal = document.getElementById("closeBrowserModal");
     let pendingForm = null;
@@ -782,10 +841,7 @@
 
             const checkedMode = form.querySelector('input[name="run_mode"]:checked');
             if (checkedMode && checkedMode.value === "single") {
-                const selectedCases = Array.from(
-                    form.querySelectorAll('input[name="nodeids"]')
-                ).filter((cb) => cb.checked);
-
+                const selectedCases = form.querySelectorAll('input[name="nodeids"]');
                 if (selectedCases.length === 0) {
                     event.preventDefault();
                     return;
@@ -829,9 +885,6 @@
         if (event.target === browserModal) hideBrowserModal();
     });
 
-    // ==================================================
-    // LIVE EXECUTION LOCK + REFRESH MESSAGE
-    // ==================================================
     const lockStatusUrl = "{% url 'execution_lock_status' %}";
 
     async function updateExecutionLock() {
@@ -869,9 +922,6 @@
         }
     }
 
-    // ==================================================
-    // LIVE REPORT STATUS
-    // ==================================================
     async function updateExecutionStatus(statusElement) {
         const statusUrl = statusElement.dataset.statusUrl;
 
@@ -888,7 +938,7 @@
             const badge = document.createElement("span");
             badge.textContent = data.status.toUpperCase();
 
-            if (data.status === "running") {
+            if (data.status === "running" || data.status === "stopping") {
                 badge.className = "pill pill-running";
             } else if (data.status === "completed") {
                 badge.className = "pill pill-passed";
@@ -901,19 +951,16 @@
             statusElement.appendChild(badge);
             statusElement.dataset.status = data.status;
 
-            return data.status === "running";
+            return data.status === "running" || data.status === "stopping";
         } catch (error) {
             console.error("Status update error:", error);
             return true;
         }
     }
 
-    // ==================================================
-    // AUTOMATIC STATUS POLLING
-    // ==================================================
     function startStatusPolling() {
         document.querySelectorAll(".execution-status[data-status-url]").forEach(async (element) => {
-            if (element.dataset.status !== "running") {
+            if (!["running", "stopping"].includes(element.dataset.status)) {
                 return;
             }
 

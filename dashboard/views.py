@@ -2,8 +2,10 @@ import fcntl
 import io
 import json
 import logging
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -38,6 +40,9 @@ REPORT_RETENTION_DAYS = 30
 INDIA_TIMEZONE = ZoneInfo("Asia/Kolkata")
 
 EXECUTION_LOCK_FILE = REPORTS_ROOT / ".execution.lock"
+_EXECUTION_PROCESSES = {}
+_STOP_REQUESTED_EXECUTIONS = set()
+_EXECUTION_PROCESSES_LOCK = threading.Lock()
 
 
 # ==================================================
@@ -329,7 +334,7 @@ def _archive_expired_reports(now=None):
                     report_dir.name,
                 )
                 continue
-            if status.get("status") == "running":
+            if status.get("status") in {"running", "stopping"}:
                 continue
 
         artifacts = _report_artifact_files(report_dir)
@@ -704,18 +709,30 @@ def _monitor_process(process, report_dir, suite_name, lock_file):
     try:
         return_code = process.wait()
 
-        if return_code == 0:
-            _write_execution_status(
-                report_dir,
-                "completed",
-                f"{suite_name} completed successfully."
-            )
-        else:
-            _write_execution_status(
-                report_dir,
-                "failed",
-                f"{suite_name} finished with errors. Exit code: {return_code}"
-            )
+        execution_id = report_dir.name
+        with _EXECUTION_PROCESSES_LOCK:
+            was_stopped = execution_id in _STOP_REQUESTED_EXECUTIONS
+            _STOP_REQUESTED_EXECUTIONS.discard(execution_id)
+            _EXECUTION_PROCESSES.pop(execution_id, None)
+
+            if was_stopped:
+                _write_execution_status(
+                    report_dir,
+                    "stopped",
+                    f"{suite_name} was stopped by the user."
+                )
+            elif return_code == 0:
+                _write_execution_status(
+                    report_dir,
+                    "completed",
+                    f"{suite_name} completed successfully."
+                )
+            else:
+                _write_execution_status(
+                    report_dir,
+                    "failed",
+                    f"{suite_name} finished with errors. Exit code: {return_code}"
+                )
     finally:
         _release_execution_lock(lock_file)
 
@@ -764,6 +781,9 @@ def _start_test_execution(
             )
         finally:
             log_file.close()
+
+        with _EXECUTION_PROCESSES_LOCK:
+            _EXECUTION_PROCESSES[report_dir.name] = process
 
         monitor = threading.Thread(
             target=_monitor_process,
@@ -968,6 +988,60 @@ def run_all_suites(request):
 @require_GET
 def execution_lock_status(request):
     return JsonResponse({"running": _is_execution_running()})
+
+
+@require_POST
+def stop_execution(request, execution_id):
+    report_dir = _get_execution_directory(execution_id)
+
+    with _EXECUTION_PROCESSES_LOCK:
+        process = _EXECUTION_PROCESSES.get(execution_id)
+        if process is None:
+            messages.error(request, "This test run is no longer active.")
+            return redirect("dashboard")
+
+        if process.poll() is not None:
+            messages.info(request, "This test run has already finished.")
+            return redirect("dashboard")
+
+        _STOP_REQUESTED_EXECUTIONS.add(execution_id)
+        _write_execution_status(
+            report_dir,
+            "stopping",
+            "Stop requested. Waiting for the test process to exit."
+        )
+
+        try:
+            # The pytest process and its browser children share this process group.
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            _STOP_REQUESTED_EXECUTIONS.discard(execution_id)
+            if process.poll() is None:
+                _write_execution_status(
+                    report_dir,
+                    "running",
+                    "The stop signal could not reach the test process."
+                )
+                messages.error(request, "Could not stop the test process.")
+            else:
+                messages.info(request, "This test run has already finished.")
+        except OSError as error:
+            _STOP_REQUESTED_EXECUTIONS.discard(execution_id)
+            if process.poll() is None:
+                _write_execution_status(
+                    report_dir,
+                    "running",
+                    f"Could not stop the test process: {error}"
+                )
+            logging.exception(
+                "Could not stop test execution %s",
+                execution_id,
+            )
+            messages.error(request, f"Could not stop the test process: {error}")
+        else:
+            messages.success(request, "Stop requested for the running test.")
+
+    return redirect("dashboard")
 
 
 @require_GET
@@ -1235,10 +1309,10 @@ def delete_archived_report(request, execution_id):
                 )
                 messages.error(request, "Could not verify the report run status.")
                 return redirect(f"{reverse('dashboard')}?tab=bin")
-            if status_data.get("status") == "running":
+            if status_data.get("status") in {"running", "stopping"}:
                 messages.error(
                     request,
-                    "A running report cannot be permanently deleted.",
+                    "A running or stopping report cannot be permanently deleted.",
                 )
                 return redirect(f"{reverse('dashboard')}?tab=bin")
 
@@ -1263,10 +1337,10 @@ def delete_test_run(request, execution_id):
     if status_path.is_file():
         try:
             status_data = json.loads(status_path.read_text(encoding="utf-8"))
-            if status_data.get("status") == "running":
+            if status_data.get("status") in {"running", "stopping"}:
                 messages.error(
                     request,
-                    "This test execution is still running. "
+                    "This test execution is still running or stopping. "
                     "Try again after it finishes."
                 )
                 return redirect("dashboard")

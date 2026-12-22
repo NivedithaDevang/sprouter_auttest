@@ -1,4 +1,7 @@
+import json
 import os
+import re
+import signal
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +12,7 @@ from django.test import SimpleTestCase
 from django.urls import reverse
 
 from automation import conftest as automation_conftest
+from dashboard import views as dashboard_views
 from dashboard.views import _get_browser_config, _get_test_cases
 
 
@@ -228,6 +232,87 @@ class SuiteExecutionButtonTests(SimpleTestCase):
         self.assertEqual(start_mock.call_args.args[3], "All Suites")
 
 
+class StopExecutionTests(SimpleTestCase):
+    def test_stop_button_appears_for_a_running_report(self):
+        with TemporaryDirectory() as temp_dir:
+            reports_root = Path(temp_dir)
+            report_dir = reports_root / "run-active"
+            report_dir.mkdir()
+            (report_dir / "status.json").write_text(
+                '{"status": "running"}',
+                encoding="utf-8",
+            )
+
+            with (
+                patch("dashboard.views.REPORTS_ROOT", reports_root),
+                patch("dashboard.views.ARCHIVE_ROOT", reports_root / "archive"),
+                patch("dashboard.views._is_execution_running", return_value=True),
+            ):
+                response = self.client.get(reverse("dashboard"))
+
+            self.assertContains(response, "STOP RUNNING")
+            self.assertContains(
+                response,
+                f'action="{reverse("stop_execution", args=["run-active"])}"',
+            )
+
+    def test_stop_endpoint_signals_process_group_and_records_stopped_status(self):
+        with TemporaryDirectory() as temp_dir:
+            reports_root = Path(temp_dir)
+            execution_id = "run-active"
+            report_dir = reports_root / execution_id
+            report_dir.mkdir()
+            status_path = report_dir / "status.json"
+            status_path.write_text(
+                '{"status": "running"}',
+                encoding="utf-8",
+            )
+            process = SimpleNamespace(
+                pid=4321,
+                poll=lambda: None,
+                wait=lambda: -signal.SIGTERM,
+            )
+
+            with (
+                patch("dashboard.views.REPORTS_ROOT", reports_root),
+                patch.object(
+                    dashboard_views,
+                    "_EXECUTION_PROCESSES",
+                    {execution_id: process},
+                ),
+                patch.object(
+                    dashboard_views,
+                    "_STOP_REQUESTED_EXECUTIONS",
+                    set(),
+                ) as stop_requested,
+                patch("dashboard.views.os.killpg") as killpg,
+                patch("dashboard.views._release_execution_lock"),
+            ):
+                response = self.client.post(
+                    reverse("stop_execution", args=[execution_id])
+                )
+
+                self.assertRedirects(response, reverse("dashboard"))
+                killpg.assert_called_once_with(4321, signal.SIGTERM)
+                self.assertIn(execution_id, stop_requested)
+                self.assertEqual(
+                    json.loads(status_path.read_text(encoding="utf-8"))["status"],
+                    "stopping",
+                )
+
+                dashboard_views._monitor_process(
+                    process,
+                    report_dir,
+                    "Login Tests",
+                    None,
+                )
+
+                self.assertEqual(
+                    json.loads(status_path.read_text(encoding="utf-8"))["status"],
+                    "stopped",
+                )
+
+
 class PytestHtmlSummaryTests(SimpleTestCase):
     def test_summary_hook_inserts_renderable_html_instead_of_an_extra_object(self):
         prefix = []
@@ -241,6 +326,7 @@ class PytestHtmlSummaryTests(SimpleTestCase):
         with (
             patch.object(automation_conftest, "TERMINAL_REPORTER", reporter),
             patch.object(automation_conftest, "EXECUTION_START_TIME", None),
+            patch.object(automation_conftest, "BROWSER_NAME", "Google Chrome"),
             patch.object(
                 automation_conftest,
                 "EXECUTION_START_MONOTONIC",
@@ -254,6 +340,34 @@ class PytestHtmlSummaryTests(SimpleTestCase):
         self.assertIn("<h2", prefix[0])
         self.assertIn("Test Execution Summary", prefix[0])
         self.assertNotIn("'format_type': 'html'", prefix[0])
+        self.assertRegex(prefix[0], r"<th[^>]*>Browser</th>")
+        self.assertIn(">Google Chrome</td>", prefix[0])
+        self.assertNotRegex(prefix[0], r"<th[^>]*>Environment</th>")
+
+        timestamp_format = (
+            r"\d{2} [A-Z][a-z]{2} \d{4}, "
+            r"\d{2}:\d{2}:\d{2} (?:AM|PM) UTC"
+        )
+        for label in ("Test Executed At", "Report Generated At"):
+            match = re.search(
+                rf"<th[^>]*>{label}</th>\s*"
+                rf"<td[^>]*>({timestamp_format})</td>",
+                prefix[0],
+            )
+            self.assertIsNotNone(match, f"{label} format did not match")
+
+    def test_metadata_hook_removes_report_environment_fields(self):
+        metadata = {
+            "Environment": "Local",
+            "Browser": "Google Chrome",
+            "Execution Mode": "Headed",
+            "Timezone": "UTC",
+            "Python": "3.14",
+        }
+
+        automation_conftest.pytest_metadata(metadata)
+
+        self.assertEqual(metadata, {"Python": "3.14"})
 
 
 class ReportRetentionTests(SimpleTestCase):

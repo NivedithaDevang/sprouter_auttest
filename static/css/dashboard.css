@@ -347,21 +347,35 @@ body {
     cursor: pointer;
 }
 
-.test-case-selection {
-    display: none;
-    flex-direction: column;
-    gap: 10px;
-    margin-top: 4px;
-}
-
-.test-case-selection.visible {
+.selected-cases-summary {
     display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    background: #eef2ff;
+    border: 1px solid #c7d2fe;
+    border-radius: var(--radius-sm);
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: var(--brand-navy);
 }
 
-.test-case-selection > label {
-    font-size: 0.8rem;
+.selected-cases-summary[hidden] {
+    display: none;
+}
+
+.edit-cases-btn {
+    padding: 0;
+    background: none;
+    border: none;
+    color: var(--accent-indigo);
+    font-size: 0.76rem;
     font-weight: 600;
-    color: var(--text-main);
+    cursor: pointer;
+}
+
+.edit-cases-btn:hover {
+    text-decoration: underline;
 }
 
 .test-case-list {
@@ -470,6 +484,11 @@ button {
     background: #f1f5f9;
     color: var(--text-muted);
     border: 1px solid var(--border-color);
+}
+
+.btn-secondary:hover:not(:disabled) {
+    background: #e2e8f0;
+    color: var(--text-main);
 }
 
 button:disabled,
@@ -822,7 +841,7 @@ button:disabled,
     font-size: 0.85rem;
 }
 
-/* ===== Browser Selection Modal ===== */
+/* ===== Modals (Test Case & Browser Selection) ===== */
 .modal-overlay {
     display: none;
     position: fixed;
@@ -847,6 +866,10 @@ button:disabled,
     width: 100%;
     max-width: 420px;
     padding: 24px;
+}
+
+.modal-card-lg {
+    max-width: 560px;
 }
 
 .modal-header {
@@ -878,6 +901,28 @@ button:disabled,
     font-size: 0.85rem;
     color: var(--text-muted);
     margin-bottom: 18px;
+}
+
+.modal-case-actions {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 10px;
+}
+
+.modal-case-actions .case-count {
+    margin-left: auto;
+}
+
+.modal-case-list {
+    max-height: 320px;
+    margin-bottom: 18px;
+}
+
+.modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
 }
 
 .browser-options-grid {

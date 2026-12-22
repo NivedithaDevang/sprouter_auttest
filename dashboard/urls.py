@@ -77,6 +77,12 @@ urlpatterns = [
         name="execution_lock_status"
     ),
 
+    path(
+        "execution/<str:execution_id>/stop/",
+        views.stop_execution,
+        name="stop_execution"
+    ),
+
 
     # ==================================================
     # TEST REPORTS

@@ -185,10 +185,8 @@ def pytest_sessionstart(session):
 
 
 def pytest_metadata(metadata):
-    metadata["Environment"] = ENVIRONMENT
-    metadata["Browser"] = BROWSER_NAME
-    metadata["Execution Mode"] = EXECUTION_MODE
-    metadata["Timezone"] = TIMEZONE_NAME
+    for key in ("Environment", "Browser", "Execution Mode", "Timezone"):
+        metadata.pop(key, None)
 
 
 def pytest_html_results_summary(prefix, summary, postfix):
@@ -205,7 +203,7 @@ def pytest_html_results_summary(prefix, summary, postfix):
         2,
     )
 
-    generated_time = _get_utc_timestamp()
+    generated_time = _format_utc_datetime(datetime.now(timezone.utc))
 
     reporter = TERMINAL_REPORTER
 
@@ -283,11 +281,7 @@ def pytest_html_results_summary(prefix, summary, postfix):
             </tr>
             <tr>
                 <th style="text-align:left;padding:8px;border:1px solid #ddd;">Browser</th>
-                <td style="padding:8px;border:1px solid #ddd;">{BROWSER_NAME}</td>
-            </tr>
-            <tr>
-                <th style="text-align:left;padding:8px;border:1px solid #ddd;">Environment</th>
-                <td style="padding:8px;border:1px solid #ddd;">{ENVIRONMENT}</td>
+                <td style="padding:8px;border:1px solid #ddd;">{html.escape(BROWSER_NAME)}</td>
             </tr>
         </table>
     </div>
