@@ -1,3 +1,4 @@
+import atexit
 import fcntl
 import io
 import json
@@ -9,6 +10,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 import ssl
 import certifi
@@ -42,7 +44,9 @@ INDIA_TIMEZONE = ZoneInfo("Asia/Kolkata")
 EXECUTION_LOCK_FILE = REPORTS_ROOT / ".execution.lock"
 _EXECUTION_PROCESSES = {}
 _STOP_REQUESTED_EXECUTIONS = set()
+_EXECUTION_HEARTBEATS = {}
 _EXECUTION_PROCESSES_LOCK = threading.Lock()
+DASHBOARD_HEARTBEAT_TIMEOUT_SECONDS = 30
 
 
 # ==================================================
@@ -152,6 +156,127 @@ def _is_execution_running():
             return True
     finally:
         lock_file.close()
+
+
+def _process_matches_report(process_id, report_dir):
+    try:
+        if os.getpgid(process_id) != process_id:
+            return False
+        result = subprocess.run(
+            ["ps", "-p", str(process_id), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        logging.exception("Could not verify process for report %s", report_dir.name)
+        return False
+
+    expected_report = str(
+        (report_dir / "html" / "report.html").resolve()
+    )
+    return (
+        result.returncode == 0
+        and "-m pytest" in result.stdout
+        and expected_report in result.stdout
+    )
+
+
+def _find_process_for_report(report_dir):
+    status_path = report_dir / "status.json"
+    if status_path.is_file():
+        try:
+            process_id = json.loads(
+                status_path.read_text(encoding="utf-8")
+            ).get("process_id")
+        except (OSError, ValueError):
+            logging.exception(
+                "Could not read process id for report %s",
+                report_dir.name,
+            )
+            process_id = None
+
+        if (
+            isinstance(process_id, int)
+            and process_id > 0
+            and _process_matches_report(process_id, report_dir)
+        ):
+            return process_id
+
+    try:
+        result = subprocess.run(
+            ["ps", "-axo", "pid=,pgid=,command="],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        logging.exception(
+            "Could not search for pytest process for report %s",
+            report_dir.name,
+        )
+        return None
+
+    if result.returncode != 0:
+        logging.error(
+            "Could not search for pytest process for report %s: %s",
+            report_dir.name,
+            result.stderr.strip(),
+        )
+        return None
+
+    expected_report = str(
+        (report_dir / "html" / "report.html").resolve()
+    )
+    for line in result.stdout.splitlines():
+        match = re.match(r"\s*(\d+)\s+(\d+)\s+(.*)", line)
+        if not match:
+            continue
+        process_id, process_group_id = map(int, match.groups()[:2])
+        command = match.group(3)
+        if (
+            process_id == process_group_id
+            and "-m pytest" in command
+            and expected_report in command
+        ):
+            return process_id
+    return None
+
+
+def _get_active_execution_id():
+    with _EXECUTION_PROCESSES_LOCK:
+        for execution_id, process in _EXECUTION_PROCESSES.items():
+            if process.poll() is None:
+                return execution_id
+
+    if not REPORTS_ROOT.is_dir():
+        return None
+
+    for report_dir in sorted(REPORTS_ROOT.iterdir(), reverse=True):
+        if (
+            not report_dir.is_dir()
+            or report_dir.is_symlink()
+            or report_dir.name == ARCHIVE_ROOT.name
+        ):
+            continue
+        status_path = report_dir / "status.json"
+        if not status_path.is_file() or status_path.is_symlink():
+            continue
+        try:
+            status = json.loads(status_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            logging.exception(
+                "Could not read status for report run %s",
+                report_dir.name,
+            )
+            continue
+        if status.get("status") not in {"running", "stopping"}:
+            continue
+        if _find_process_for_report(report_dir) is not None:
+            return report_dir.name
+    return None
 
 
 # ==================================================
@@ -550,6 +675,7 @@ def dashboard(request):
     paginator = Paginator(reports, 5)
     page_number = request.GET.get("page")
     page_obj = paginator.get_page(page_number)
+    active_execution_id = _get_active_execution_id()
 
     return render(request, "dashboard.html", {
         "reports": page_obj,
@@ -557,7 +683,10 @@ def dashboard(request):
         "total_reports": paginator.count,
         "active_tab": "bin" if is_archive_tab else "active",
         "is_archive_tab": is_archive_tab,
-        "execution_running": _is_execution_running(),
+        "execution_running": (
+            _is_execution_running() or active_execution_id is not None
+        ),
+        "active_execution_id": active_execution_id,
     })
 
 
@@ -684,7 +813,7 @@ def test_cases(request, suite):
 # EXECUTION STATUS
 # ==================================================
 
-def _write_execution_status(report_dir, status, message):
+def _write_execution_status(report_dir, status, message, process_id=None):
     status_data = {
         "status": status,
         "message": message,
@@ -693,6 +822,8 @@ def _write_execution_status(report_dir, status, message):
         ).replace("+00:00", "Z"),
         "timezone": "UTC",
     }
+    if process_id is not None:
+        status_data["process_id"] = process_id
 
     status_path = report_dir / "status.json"
     status_path.write_text(
@@ -705,35 +836,204 @@ def _write_execution_status(report_dir, status, message):
 # MONITOR PYTEST PROCESS
 # ==================================================
 
+def _request_process_stop(execution_id, report_dir, process, reason):
+    with _EXECUTION_PROCESSES_LOCK:
+        if _EXECUTION_PROCESSES.get(execution_id) is not process:
+            return "inactive"
+
+        if process.poll() is not None:
+            return "finished"
+
+        if execution_id in _STOP_REQUESTED_EXECUTIONS:
+            return "requested"
+
+        _STOP_REQUESTED_EXECUTIONS.add(execution_id)
+        try:
+            _write_execution_status(
+                report_dir,
+                "stopping",
+                reason,
+                process_id=process.pid,
+            )
+        except OSError:
+            _STOP_REQUESTED_EXECUTIONS.discard(execution_id)
+            raise
+
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            _STOP_REQUESTED_EXECUTIONS.discard(execution_id)
+            if process.poll() is None:
+                _write_execution_status(
+                    report_dir,
+                    "running",
+                    "The stop signal could not reach the test process.",
+                    process_id=process.pid,
+                )
+                logging.warning(
+                    "Stop signal did not reach test execution %s",
+                    execution_id,
+                )
+                return "failed"
+            return "finished"
+        except OSError:
+            _STOP_REQUESTED_EXECUTIONS.discard(execution_id)
+            if process.poll() is None:
+                _write_execution_status(
+                    report_dir,
+                    "running",
+                    "Could not send a stop signal to the test process.",
+                    process_id=process.pid,
+                )
+            logging.exception(
+                "Could not stop test execution %s",
+                execution_id,
+            )
+            return "failed"
+        return "requested"
+
+
+def _monitor_dashboard_connection(execution_id, report_dir, process):
+    while process.poll() is None:
+        time.sleep(2)
+
+        with _EXECUTION_PROCESSES_LOCK:
+            if _EXECUTION_PROCESSES.get(execution_id) is not process:
+                return
+            last_heartbeat = _EXECUTION_HEARTBEATS.get(execution_id)
+
+        if (
+            last_heartbeat is not None
+            and time.monotonic() - last_heartbeat
+            > DASHBOARD_HEARTBEAT_TIMEOUT_SECONDS
+        ):
+            result = _request_process_stop(
+                execution_id,
+                report_dir,
+                process,
+                "Dashboard connection was lost. Stopping the test process.",
+            )
+            if result == "requested":
+                logging.info(
+                    "Stopped test execution %s after dashboard disconnect",
+                    execution_id,
+                )
+            return
+
+
+def _monitor_orphaned_process_group(report_dir, process_id):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(process_id, 0)
+        except ProcessLookupError:
+            _write_execution_status(
+                report_dir,
+                "stopped",
+                "The test process was stopped by the user.",
+                process_id=process_id,
+            )
+            return
+        except OSError:
+            logging.exception(
+                "Could not check stopped test process %s",
+                report_dir.name,
+            )
+            return
+        time.sleep(0.25)
+
+    try:
+        os.killpg(process_id, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        logging.exception(
+            "Could not force-stop test process %s",
+            report_dir.name,
+        )
+        return
+
+    _write_execution_status(
+        report_dir,
+        "stopped",
+        "The test process was force-stopped by the user.",
+        process_id=process_id,
+    )
+
+
+def _stop_executions_on_server_exit():
+    with _EXECUTION_PROCESSES_LOCK:
+        executions = list(_EXECUTION_PROCESSES.items())
+
+    for execution_id, process in executions:
+        report_dir = REPORTS_ROOT / execution_id
+        result = _request_process_stop(
+            execution_id,
+            report_dir,
+            process,
+            "Dashboard server is shutting down. Stopping the test process.",
+        )
+        if result != "requested":
+            continue
+
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                logging.exception(
+                    "Could not force-stop test execution %s",
+                    execution_id,
+                )
+                continue
+        _write_execution_status(
+            report_dir,
+            "stopped",
+            "Test execution stopped because the dashboard server shut down.",
+            process_id=process.pid,
+        )
+
+
+atexit.register(_stop_executions_on_server_exit)
+
+
 def _monitor_process(process, report_dir, suite_name, lock_file):
+    execution_id = report_dir.name
     try:
         return_code = process.wait()
 
-        execution_id = report_dir.name
         with _EXECUTION_PROCESSES_LOCK:
             was_stopped = execution_id in _STOP_REQUESTED_EXECUTIONS
-            _STOP_REQUESTED_EXECUTIONS.discard(execution_id)
-            _EXECUTION_PROCESSES.pop(execution_id, None)
 
             if was_stopped:
                 _write_execution_status(
                     report_dir,
                     "stopped",
-                    f"{suite_name} was stopped by the user."
+                    f"{suite_name} was stopped by the user.",
+                    process_id=process.pid,
                 )
             elif return_code == 0:
                 _write_execution_status(
                     report_dir,
                     "completed",
-                    f"{suite_name} completed successfully."
+                    f"{suite_name} completed successfully.",
+                    process_id=process.pid,
                 )
             else:
                 _write_execution_status(
                     report_dir,
                     "failed",
-                    f"{suite_name} finished with errors. Exit code: {return_code}"
+                    f"{suite_name} finished with errors. Exit code: {return_code}",
+                    process_id=process.pid,
                 )
     finally:
+        with _EXECUTION_PROCESSES_LOCK:
+            _EXECUTION_PROCESSES.pop(execution_id, None)
+            _STOP_REQUESTED_EXECUTIONS.discard(execution_id)
+            _EXECUTION_HEARTBEATS.pop(execution_id, None)
         _release_execution_lock(lock_file)
 
 
@@ -784,6 +1084,14 @@ def _start_test_execution(
 
         with _EXECUTION_PROCESSES_LOCK:
             _EXECUTION_PROCESSES[report_dir.name] = process
+            _EXECUTION_HEARTBEATS[report_dir.name] = time.monotonic()
+
+        _write_execution_status(
+            report_dir,
+            "running",
+            f"Running {suite_name} in {browser_name}...",
+            process_id=process.pid,
+        )
 
         monitor = threading.Thread(
             target=_monitor_process,
@@ -791,6 +1099,13 @@ def _start_test_execution(
             daemon=True,
         )
         monitor.start()
+
+        heartbeat_monitor = threading.Thread(
+            target=_monitor_dashboard_connection,
+            args=(report_dir.name, report_dir, process),
+            daemon=True,
+        )
+        heartbeat_monitor.start()
 
         messages.success(
             request,
@@ -987,7 +1302,36 @@ def run_all_suites(request):
 
 @require_GET
 def execution_lock_status(request):
-    return JsonResponse({"running": _is_execution_running()})
+    active_execution_id = _get_active_execution_id()
+    response_data = {
+        "running": (
+            _is_execution_running() or active_execution_id is not None
+        ),
+        "execution_id": active_execution_id,
+    }
+    if active_execution_id is not None:
+        response_data["stop_url"] = reverse(
+            "stop_execution",
+            args=[active_execution_id],
+        )
+        response_data["heartbeat_url"] = reverse(
+            "execution_heartbeat",
+            args=[active_execution_id],
+        )
+    return JsonResponse(response_data)
+
+
+@require_POST
+def execution_heartbeat(request, execution_id):
+    with _EXECUTION_PROCESSES_LOCK:
+        process = _EXECUTION_PROCESSES.get(execution_id)
+        if process is None or process.poll() is not None:
+            return JsonResponse(
+                {"error": "Execution is not active."},
+                status=409,
+            )
+        _EXECUTION_HEARTBEATS[execution_id] = time.monotonic()
+    return JsonResponse({"received": True})
 
 
 @require_POST
@@ -996,50 +1340,60 @@ def stop_execution(request, execution_id):
 
     with _EXECUTION_PROCESSES_LOCK:
         process = _EXECUTION_PROCESSES.get(execution_id)
-        if process is None:
-            messages.error(request, "This test run is no longer active.")
-            return redirect("dashboard")
+        is_registered_process = process is not None
 
-        if process.poll() is not None:
+    if is_registered_process:
+        result = _request_process_stop(
+            execution_id,
+            report_dir,
+            process,
+            "Stop requested. Waiting for the test process to exit.",
+        )
+        if result == "requested":
+            messages.success(request, "Stop requested for the running test.")
+        elif result == "finished":
             messages.info(request, "This test run has already finished.")
-            return redirect("dashboard")
+        elif result == "failed":
+            messages.error(request, "Could not stop the test process.")
+        else:
+            messages.error(request, "This test run is no longer active.")
+        return redirect("dashboard")
 
-        _STOP_REQUESTED_EXECUTIONS.add(execution_id)
+    process_id = _find_process_for_report(report_dir)
+    if process_id is None:
+        messages.error(request, "This test run is no longer active.")
+        return redirect("dashboard")
+
+    _write_execution_status(
+        report_dir,
+        "stopping",
+        "Stop requested. Waiting for the test process to exit.",
+        process_id=process_id,
+    )
+    try:
+        os.killpg(process_id, signal.SIGTERM)
+    except ProcessLookupError:
+        messages.info(request, "This test run has already finished.")
+    except OSError as error:
         _write_execution_status(
             report_dir,
-            "stopping",
-            "Stop requested. Waiting for the test process to exit."
+            "running",
+            f"Could not stop the test process: {error}",
+            process_id=process_id,
         )
-
-        try:
-            # The pytest process and its browser children share this process group.
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            _STOP_REQUESTED_EXECUTIONS.discard(execution_id)
-            if process.poll() is None:
-                _write_execution_status(
-                    report_dir,
-                    "running",
-                    "The stop signal could not reach the test process."
-                )
-                messages.error(request, "Could not stop the test process.")
-            else:
-                messages.info(request, "This test run has already finished.")
-        except OSError as error:
-            _STOP_REQUESTED_EXECUTIONS.discard(execution_id)
-            if process.poll() is None:
-                _write_execution_status(
-                    report_dir,
-                    "running",
-                    f"Could not stop the test process: {error}"
-                )
-            logging.exception(
-                "Could not stop test execution %s",
-                execution_id,
-            )
-            messages.error(request, f"Could not stop the test process: {error}")
-        else:
-            messages.success(request, "Stop requested for the running test.")
+        logging.exception(
+            "Could not stop test execution %s",
+            execution_id,
+        )
+        messages.error(request, f"Could not stop the test process: {error}")
+    else:
+        watcher = threading.Thread(
+            target=_monitor_orphaned_process_group,
+            args=(report_dir, process_id),
+            daemon=True,
+        )
+        watcher.start()
+        messages.success(request, "Stop requested for the running test.")
 
     return redirect("dashboard")
 
@@ -1063,7 +1417,11 @@ def execution_status(request, execution_id):
             "message": "Could not read execution status."
         }, status=500)
 
-    return JsonResponse(status_data)
+    return JsonResponse({
+        key: status_data[key]
+        for key in ("status", "message", "updated_at", "timezone")
+        if key in status_data
+    })
 
 
 # ==================================================

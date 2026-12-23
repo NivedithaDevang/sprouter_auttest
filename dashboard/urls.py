@@ -78,6 +78,12 @@ urlpatterns = [
     ),
 
     path(
+        "execution/<str:execution_id>/heartbeat/",
+        views.execution_heartbeat,
+        name="execution_heartbeat"
+    ),
+
+    path(
         "execution/<str:execution_id>/stop/",
         views.stop_execution,
         name="stop_execution"

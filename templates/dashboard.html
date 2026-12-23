@@ -48,6 +48,18 @@
                 {% endif %}
             </span>
         </div>
+
+        <form
+            method="POST"
+            id="executionStopForm"
+            {% if active_execution_id %}
+                action="{% url 'stop_execution' active_execution_id %}"
+            {% endif %}
+            {% if not active_execution_id %}hidden{% endif %}
+        >
+            {% csrf_token %}
+            <button type="submit" class="btn-danger">STOP RUNNING</button>
+        </form>
     </header>
 
     <main>
@@ -886,6 +898,55 @@
     });
 
     const lockStatusUrl = "{% url 'execution_lock_status' %}";
+    const executionStopForm = document.getElementById("executionStopForm");
+    let activeHeartbeatUrl = null;
+    let heartbeatInterval = null;
+
+    function getCookie(name) {
+        const cookie = document.cookie
+            .split("; ")
+            .find((entry) => entry.startsWith(`${name}=`));
+        return cookie ? decodeURIComponent(cookie.split("=")[1]) : "";
+    }
+
+    async function sendExecutionHeartbeat() {
+        if (!activeHeartbeatUrl) return;
+
+        try {
+            const response = await fetch(activeHeartbeatUrl, {
+                method: "POST",
+                credentials: "same-origin",
+                headers: {
+                    "X-CSRFToken": getCookie("csrftoken"),
+                },
+            });
+            if (!response.ok && response.status !== 409) {
+                throw new Error("Could not send execution heartbeat");
+            }
+        } catch (error) {
+            console.error("Execution heartbeat error:", error);
+        }
+    }
+
+    function updateExecutionHeartbeat(data) {
+        if (data.stop_url) {
+            executionStopForm.action = data.stop_url;
+            executionStopForm.hidden = false;
+        } else {
+            executionStopForm.hidden = true;
+        }
+
+        if (data.heartbeat_url === activeHeartbeatUrl) return;
+        activeHeartbeatUrl = data.heartbeat_url || null;
+        if (heartbeatInterval) {
+            clearInterval(heartbeatInterval);
+            heartbeatInterval = null;
+        }
+        if (activeHeartbeatUrl) {
+            sendExecutionHeartbeat();
+            heartbeatInterval = setInterval(sendExecutionHeartbeat, 5000);
+        }
+    }
 
     async function updateExecutionLock() {
         try {
@@ -896,6 +957,7 @@
             }
 
             const data = await response.json();
+            updateExecutionHeartbeat(data);
 
             document.querySelectorAll(".run-test-button").forEach((button) => {
                 button.disabled = data.running;
