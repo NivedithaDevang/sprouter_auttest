@@ -136,16 +136,4 @@ urlpatterns = [
         name="download_all_csv"
     ),
 
-    path(
-        "reports/<str:execution_id>/bundle/",
-        views.download_report_bundle,
-        name="download_report_bundle",
-    ),
-
-    path(
-        "reports/<str:execution_id>/open-mail-draft/",
-        views.open_mail_draft,
-        name="open_mail_draft",
-    ),
-
 ]

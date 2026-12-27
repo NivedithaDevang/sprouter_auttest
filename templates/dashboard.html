@@ -460,7 +460,11 @@
                     <div>
                         <h2>{% if is_archive_tab %}Archive / Bin{% else %}Active Reports{% endif %}</h2>
                         <p class="timezone-label">
-                            Reports older than 30 days are archived based on file modified time.
+                            {% if is_archive_tab %}
+                                Deleted reports are permanently removed 30 days after execution time.
+                            {% else %}
+                                Deleted reports move to Archive / Bin and are permanently deleted 30 days after execution time.
+                            {% endif %}
                             All execution timestamps are displayed in UTC.
                         </p>
                     </div>
@@ -549,6 +553,10 @@
                                         {% if report.summary.duration_seconds != None %}
                                             <span><strong>Duration:</strong> {{ report.summary.duration_seconds }}s</span>
                                         {% endif %}
+
+                                        {% if is_archive_tab and report.days_left != None %}
+                                            <span><strong>Auto-deletes in:</strong> {{ report.days_left }} day{% if report.days_left != 1 %}s{% endif %}</span>
+                                        {% endif %}
                                     </div>
 
                                     {% if report.summary %}
@@ -632,18 +640,6 @@
                                         <span class="action-muted">No Trace</span>
                                     {% endif %}
 
-                                    {% if not is_archive_tab and report.status in "completed,failed" %}
-                                        {% if report.html_available or report.pdf_available %}
-                                            <button
-                                                type="button"
-                                                class="btn-link btn-email-redirect"
-                                                data-draft-url="{% url 'open_mail_draft' report.execution_id %}"
-                                            >
-                                                Email Report
-                                            </button>
-                                        {% endif %}
-                                    {% endif %}
-
                                     {% if is_archive_tab %}
                                         <form
                                             method="POST"
@@ -668,10 +664,10 @@
                                         <form
                                             method="POST"
                                             action="{% url 'delete_test_run' report.execution_id %}"
-                                            onsubmit="return confirm('Delete this test run and all reports, logs, screenshots, and traces? This cannot be undone.');"
+                                            onsubmit="return confirm('Move this test run to Archive / Bin? It will be permanently deleted 30 days after execution time.');"
                                         >
                                             {% csrf_token %}
-                                            <button type="submit" class="btn-danger" title="Delete test run">
+                                            <button type="submit" class="btn-danger" title="Move to Archive / Bin">
                                                 Delete
                                             </button>
                                         </form>
@@ -1149,33 +1145,6 @@
             await poll();
         });
     }
-
-    document.querySelectorAll(".btn-email-redirect").forEach((button) => {
-        button.addEventListener("click", async () => {
-            const originalText = button.textContent;
-            button.disabled = true;
-            button.textContent = "Opening Mail...";
-
-            try {
-                const response = await fetch(button.dataset.draftUrl, {
-                    method: "POST",
-                    credentials: "same-origin",
-                    headers: {
-                        "X-CSRFToken": getCookie("csrftoken"),
-                    },
-                });
-                const data = await response.json();
-                if (!response.ok) {
-                    throw new Error(data.error || "Could not open Mail draft.");
-                }
-            } catch (error) {
-                alert(error.message);
-            } finally {
-                button.disabled = false;
-                button.textContent = originalText;
-            }
-        });
-    });
 
     document.addEventListener("DOMContentLoaded", () => {
         updateExecutionLock();

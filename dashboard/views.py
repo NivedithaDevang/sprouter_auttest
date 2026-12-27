@@ -260,6 +260,19 @@ def _get_active_execution_id():
     return None
 
 
+def _parse_execution_datetime(execution_id):
+    try:
+        if execution_id.endswith("Z"):
+            return datetime.strptime(
+                execution_id, "%Y%m%d_%H%M%S_%fZ"
+            ).replace(tzinfo=timezone.utc)
+        return datetime.strptime(
+            execution_id[:15], "%Y%m%d_%H%M%S"
+        ).replace(tzinfo=INDIA_TIMEZONE).astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
 def _format_utc_timestamp(timestamp):
     if not timestamp:
         return ""
@@ -275,19 +288,9 @@ def _format_utc_timestamp(timestamp):
 
 
 def _format_execution_time(execution_id):
-    try:
-        if execution_id.endswith("Z"):
-            started_at = datetime.strptime(
-                execution_id, "%Y%m%d_%H%M%S_%fZ"
-            ).replace(tzinfo=timezone.utc)
-        else:
-            started_at = datetime.strptime(
-                execution_id[:15], "%Y%m%d_%H%M%S"
-            ).replace(tzinfo=INDIA_TIMEZONE)
-            started_at = started_at.astimezone(timezone.utc)
-    except ValueError:
+    started_at = _parse_execution_datetime(execution_id)
+    if started_at is None:
         return ""
-
     return started_at.strftime("%d %b %Y, %I:%M:%S %p UTC")
 
 
@@ -398,155 +401,78 @@ def _report_artifact_files(report_dir):
     return artifacts
 
 
-def _archive_expired_reports(now=None):
-    if not REPORTS_ROOT.is_dir():
-        return 0
-    if ARCHIVE_ROOT.is_symlink():
-        logging.error("Archive root is a symlink; refusing to archive reports")
+def _purge_expired_archived_reports(now=None):
+    """Permanently delete archived reports once 30 days have passed since execution time."""
+    if not ARCHIVE_ROOT.is_dir() or ARCHIVE_ROOT.is_symlink():
         return 0
 
-    cutoff = (now or datetime.now(timezone.utc)).timestamp() - timedelta(
-        days=REPORT_RETENTION_DAYS
-    ).total_seconds()
-    archived_runs = 0
+    current_time = now or datetime.now(timezone.utc)
+    cutoff_time = current_time - timedelta(days=REPORT_RETENTION_DAYS)
+    deleted_runs = 0
 
-    for report_dir in REPORTS_ROOT.iterdir():
-        if (
-            not report_dir.is_dir()
-            or report_dir.is_symlink()
-            or report_dir.name == ARCHIVE_ROOT.name
-        ):
+    for run_dir in list(ARCHIVE_ROOT.iterdir()):
+        if not run_dir.is_dir() or run_dir.is_symlink():
             continue
 
-        status_path = report_dir / "status.json"
-        if status_path.is_file():
+        executed_at = _parse_execution_datetime(run_dir.name)
+        if executed_at is None:
+            continue
+
+        if executed_at <= cutoff_time:
             try:
-                status = json.loads(status_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+                resolved_run_dir = run_dir.resolve()
+                if resolved_run_dir.parent == ARCHIVE_ROOT.resolve():
+                    shutil.rmtree(resolved_run_dir)
+                    deleted_runs += 1
+            except OSError:
                 logging.exception(
-                    "Could not read status for report run %s; skipping archive",
-                    report_dir.name,
+                    "Could not permanently delete expired archived report %s",
+                    run_dir.name,
                 )
-                continue
-            if status.get("status") in {"running", "stopping"}:
-                continue
 
-        artifacts = _report_artifact_files(report_dir)
-        if not artifacts:
-            continue
-
-        try:
-            if any(path.stat().st_mtime > cutoff for _, path in artifacts):
-                continue
-        except OSError:
-            logging.exception(
-                "Could not check report file age for %s; skipping archive",
-                report_dir.name,
-            )
-            continue
-
-        destinations = [
-            (source, ARCHIVE_ROOT / kind / report_dir.name / source.name)
-            for kind, source in artifacts
-        ]
-        if any(
-            target.exists()
-            or target.is_symlink()
-            or target.parent.is_symlink()
-            or target.parent.parent.is_symlink()
-            for _, target in destinations
-        ):
-            logging.warning(
-                "Archive destination already exists for report run %s; skipping",
-                report_dir.name,
-            )
-            continue
-
-        moved = []
-        try:
-            for source, target in destinations:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(source), str(target))
-                moved.append((source, target))
-        except OSError:
-            logging.exception("Could not archive report run %s", report_dir.name)
-            for source, target in reversed(moved):
-                try:
-                    source.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(target), str(source))
-                except OSError:
-                    logging.exception(
-                        "Could not roll back archived report file %s",
-                        target,
-                    )
-            continue
-        archived_runs += 1
-
-    return archived_runs
+    return deleted_runs
 
 
-def _archived_execution_ids():
-    execution_ids = set()
-    if ARCHIVE_ROOT.is_symlink():
-        logging.error("Archive root is a symlink; refusing to scan it")
-        return execution_ids
-
-    for kind in ("html", "pdf"):
-        kind_dir = ARCHIVE_ROOT / kind
-        if not kind_dir.is_dir() or kind_dir.is_symlink():
-            continue
-        for run_dir in kind_dir.iterdir():
-            if (
-                run_dir.is_dir()
-                and not run_dir.is_symlink()
-                and any(
-                    path.is_file() and not path.is_symlink()
-                    for path in run_dir.iterdir()
-                )
-            ):
-                execution_ids.add(run_dir.name)
-    return execution_ids
+def _is_valid_execution_id(execution_id):
+    return bool(
+        execution_id
+        and Path(execution_id).name == execution_id
+        and execution_id not in {".", "..", ARCHIVE_ROOT.name}
+    )
 
 
-def _get_archived_artifacts(execution_id):
-    if (
-        not execution_id
-        or Path(execution_id).name != execution_id
-        or execution_id in {".", ".."}
-        or ARCHIVE_ROOT.is_symlink()
-    ):
-        raise Http404("Archived report not found")
+def _get_execution_directory(execution_id, allow_archive=False):
+    if not _is_valid_execution_id(execution_id):
+        raise Http404("Test run not found")
 
-    artifacts = []
-    for kind, suffix in (("html", "*.html"), ("pdf", "*.pdf")):
-        kind_dir = ARCHIVE_ROOT / kind
-        run_dir = kind_dir / execution_id
-        if (
-            kind_dir.is_symlink()
-            or run_dir.is_symlink()
-            or not run_dir.is_dir()
-        ):
-            continue
-        resolved_run_dir = run_dir.resolve()
-        if resolved_run_dir.parent != kind_dir.resolve():
-            raise Http404("Archived report not found")
-        artifacts.extend(
-            (kind, path)
-            for path in sorted(run_dir.glob(suffix))
-            if path.is_file() and not path.is_symlink()
-        )
-    return artifacts
+    reports_root = REPORTS_ROOT.resolve()
+    execution_path = REPORTS_ROOT / execution_id
+
+    if execution_path.is_symlink():
+        raise Http404("Test run not found")
+
+    if execution_path.is_dir():
+        execution_dir = execution_path.resolve()
+        if execution_dir.parent == reports_root:
+            return execution_dir
+
+    if allow_archive and ARCHIVE_ROOT.is_dir() and not ARCHIVE_ROOT.is_symlink():
+        archive_root = ARCHIVE_ROOT.resolve()
+        archived_path = ARCHIVE_ROOT / execution_id
+        if archived_path.is_symlink():
+            raise Http404("Test run not found")
+        if archived_path.is_dir():
+            archived_dir = archived_path.resolve()
+            if archived_dir.parent == archive_root:
+                return archived_dir
+
+    raise Http404("Test run not found")
 
 
 def _build_report_entry(execution_id, report_dir, archived=False):
-    if archived:
-        artifacts = _get_archived_artifacts(execution_id)
-        html_available = any(kind == "html" for kind, _ in artifacts)
-        pdf_available = any(kind == "pdf" for kind, _ in artifacts)
-    else:
-        artifacts = _report_artifact_files(report_dir)
-        html_available = any(kind == "html" for kind, _ in artifacts)
-        pdf_available = any(kind == "pdf" for kind, _ in artifacts)
+    artifacts = _report_artifact_files(report_dir)
+    html_available = any(kind == "html" for kind, _ in artifacts)
+    pdf_available = any(kind == "pdf" for kind, _ in artifacts)
 
     summary = {}
     summary_path = report_dir / "summary.json"
@@ -584,13 +510,30 @@ def _build_report_entry(execution_id, report_dir, archived=False):
             )
 
     screenshots_dir = report_dir / "screenshots"
+    videos_dir = report_dir / "videos"
     traces_dir = report_dir / "traces"
     trace_file = traces_dir / "combined_trace.zip"
+    video_files = (
+        sorted(
+            path
+            for path in videos_dir.glob("*.webm")
+            if path.is_file() and not path.is_symlink()
+        )
+        if videos_dir.is_dir() and not videos_dir.is_symlink()
+        else []
+    )
     screenshot_paths = (
         sorted(screenshots_dir.glob("*.png"))
         if screenshots_dir.is_dir() and not screenshots_dir.is_symlink()
         else []
     )
+
+    executed_at = _parse_execution_datetime(execution_id)
+    days_left = None
+    if archived and executed_at is not None:
+        expires_at = executed_at + timedelta(days=REPORT_RETENTION_DAYS)
+        remaining_seconds = (expires_at - datetime.now(timezone.utc)).total_seconds()
+        days_left = max(0, int(remaining_seconds // 86400))
 
     return {
         "execution_id": execution_id,
@@ -609,38 +552,39 @@ def _build_report_entry(execution_id, report_dir, archived=False):
             path.is_file() and not path.is_symlink()
             for path in screenshot_paths
         ),
-        "trace_available": (
+        "trace_available": bool(video_files) or (
             trace_file.is_file()
             and not traces_dir.is_symlink()
             and not trace_file.is_symlink()
         ),
         "archived": archived,
+        "days_left": days_left,
     }
 
 
 def dashboard(request):
-    _archive_expired_reports()
+    _purge_expired_archived_reports()
     is_archive_tab = request.GET.get("tab") == "bin"
     status_filter = request.GET.get("status", "all").lower().strip()
     if status_filter not in VALID_STATUS_FILTERS:
         status_filter = "all"
 
-    archived_ids = _archived_execution_ids()
     all_reports = []
 
     if is_archive_tab:
-        for execution_id in sorted(archived_ids, reverse=True):
-            report_dir = REPORTS_ROOT / execution_id
-            all_reports.append(
-                _build_report_entry(execution_id, report_dir, archived=True)
-            )
+        if ARCHIVE_ROOT.is_dir() and not ARCHIVE_ROOT.is_symlink():
+            for folder in sorted(ARCHIVE_ROOT.iterdir(), reverse=True):
+                if not folder.is_dir() or folder.is_symlink():
+                    continue
+                all_reports.append(
+                    _build_report_entry(folder.name, folder, archived=True)
+                )
     elif REPORTS_ROOT.exists():
         for folder in sorted(REPORTS_ROOT.iterdir(), reverse=True):
             if (
                 not folder.is_dir()
                 or folder.is_symlink()
                 or folder.name == ARCHIVE_ROOT.name
-                or folder.name in archived_ids
             ):
                 continue
             all_reports.append(_build_report_entry(folder.name, folder))
@@ -1358,7 +1302,7 @@ def stop_execution(request, execution_id):
 
 @require_GET
 def execution_status(request, execution_id):
-    report_dir = _get_execution_directory(execution_id)
+    report_dir = _get_execution_directory(execution_id, allow_archive=True)
     status_path = report_dir / "status.json"
 
     if not status_path.is_file():
@@ -1383,7 +1327,7 @@ def execution_status(request, execution_id):
 
 
 def view_html_report(request, execution_id):
-    report_dir = _get_execution_directory(execution_id)
+    report_dir = _get_execution_directory(execution_id, allow_archive=True)
     html_files = (
         report_dir / "html" / "report.html",
         report_dir / "html" / f"{execution_id}.html",
@@ -1398,46 +1342,45 @@ def view_html_report(request, execution_id):
     )
 
     if report_path is None:
-        report_path = next(
-            (
-                path
-                for kind, path in _get_archived_artifacts(execution_id)
-                if kind == "html"
-            ),
-            None,
-        )
-
-    if report_path is None:
         raise Http404("Report not found")
 
     return FileResponse(open(report_path, "rb"), content_type="text/html")
 
 
 def view_pdf_report(request, execution_id):
-    report_dir = _get_execution_directory(execution_id)
+    report_dir = _get_execution_directory(execution_id, allow_archive=True)
     report_path = report_dir / "pdf" / "report.pdf"
 
     if not report_path.is_file() or report_path.is_symlink():
-        report_path = next(
-            (
-                path
-                for kind, path in _get_archived_artifacts(execution_id)
-                if kind == "pdf"
-            ),
-            None,
-        )
-
-    if report_path is None or not report_path.is_file():
         raise Http404("PDF report not found")
 
     return FileResponse(open(report_path, "rb"), content_type="application/pdf")
 
 
 def view_trace(request, execution_id):
-    report_dir = _get_execution_directory(execution_id)
+    report_dir = _get_execution_directory(execution_id, allow_archive=True)
+
+    # 1. Prefer recorded .webm video if available
+    videos_dir = report_dir / "videos"
+    if videos_dir.is_dir() and not videos_dir.is_symlink():
+        video_files = sorted(
+            path
+            for path in videos_dir.glob("*.webm")
+            if path.is_file() and not path.is_symlink()
+        )
+        if video_files:
+            video_path = video_files[0].resolve()
+            if video_path.parent == videos_dir.resolve():
+                return FileResponse(
+                    open(video_path, "rb"),
+                    as_attachment=True,
+                    filename=f"{execution_id}_recording.webm",
+                    content_type="video/webm",
+                )
+
+    # 2. Fall back to Playwright combined_trace.zip
     traces_dir = report_dir / "traces"
     trace_path = traces_dir / "combined_trace.zip"
-
     if (
         traces_dir.is_symlink()
         or trace_path.is_symlink()
@@ -1446,7 +1389,6 @@ def view_trace(request, execution_id):
         raise Http404("Playwright trace not found")
 
     trace_path = trace_path.resolve()
-
     if trace_path.parent != traces_dir.resolve() or not trace_path.is_file():
         raise Http404("Playwright trace not found")
 
@@ -1459,7 +1401,7 @@ def view_trace(request, execution_id):
 
 
 def view_screenshots(request, execution_id):
-    report_dir = _get_execution_directory(execution_id)
+    report_dir = _get_execution_directory(execution_id, allow_archive=True)
     screenshots_dir = report_dir / "screenshots"
 
     if screenshots_dir.is_symlink():
@@ -1484,7 +1426,7 @@ def view_screenshots(request, execution_id):
 
 
 def view_screenshot(request, execution_id, filename):
-    report_dir = _get_execution_directory(execution_id)
+    report_dir = _get_execution_directory(execution_id, allow_archive=True)
     screenshots_dir = report_dir / "screenshots"
     screenshot_path = screenshots_dir / filename
 
@@ -1504,146 +1446,10 @@ def view_screenshot(request, execution_id, filename):
     return FileResponse(open(screenshot_path, "rb"), content_type="image/png")
 
 
-def _get_execution_directory(execution_id):
-    reports_root = REPORTS_ROOT.resolve()
-    execution_path = REPORTS_ROOT / execution_id
-
-    if execution_path.is_symlink():
-        raise Http404("Test run not found")
-
-    execution_dir = execution_path.resolve()
-
-    if execution_dir.parent != reports_root or not execution_dir.is_dir():
-        raise Http404("Test run not found")
-
-    return execution_dir
-
-
-def _cleanup_archive_run_directories(execution_id, delete_files=False):
-    if ARCHIVE_ROOT.is_symlink():
-        raise Http404("Archived report not found")
-    for kind in ("html", "pdf"):
-        kind_dir = ARCHIVE_ROOT / kind
-        archived_run_dir = kind_dir / execution_id
-        if kind_dir.is_symlink() or archived_run_dir.is_symlink():
-            raise Http404("Archived report not found")
-        if archived_run_dir.is_dir():
-            resolved_run_dir = archived_run_dir.resolve()
-            if resolved_run_dir.parent != kind_dir.resolve():
-                raise Http404("Archived report not found")
-            if delete_files:
-                shutil.rmtree(resolved_run_dir)
-            else:
-                archived_run_dir.rmdir()
-
-
-@require_POST
-def restore_archived_report(request, execution_id):
-    artifacts = _get_archived_artifacts(execution_id)
-    if not artifacts:
-        messages.error(request, "No archived report files were found to restore.")
-        return redirect(f"{reverse('dashboard')}?tab=bin")
-
-    report_path = REPORTS_ROOT / execution_id
-    if report_path.is_symlink():
-        raise Http404("Test run not found")
-    if report_path.exists() and not report_path.is_dir():
-        raise Http404("Test run not found")
-    report_path.mkdir(parents=True, exist_ok=True)
-    report_dir = _get_execution_directory(execution_id)
-
-    destinations = [
-        (source, report_dir / kind / source.name)
-        for kind, source in artifacts
-    ]
-    if any(
-        destination.exists()
-        or destination.is_symlink()
-        or destination.parent.is_symlink()
-        or destination.parent.resolve().parent != report_dir.resolve()
-        for _, destination in destinations
-    ):
-        messages.error(
-            request,
-            "A report file already exists in Active Reports; nothing was restored.",
-        )
-        return redirect(f"{reverse('dashboard')}?tab=bin")
-
-    moved = []
-    try:
-        for source, destination in destinations:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(source), str(destination))
-            moved.append((source, destination))
-            destination.touch()
-        _cleanup_archive_run_directories(execution_id)
-    except OSError:
-        logging.exception("Could not restore archived report run %s", execution_id)
-        for source, destination in reversed(moved):
-            try:
-                source.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(destination), str(source))
-            except OSError:
-                logging.exception(
-                    "Could not roll back restored report file %s",
-                    destination,
-                )
-        messages.error(request, "Could not restore the archived report files.")
-        return redirect(f"{reverse('dashboard')}?tab=bin")
-
-    messages.success(
-        request,
-        "Report restored. Its 30-day retention period starts again from now.",
-    )
-    return redirect("dashboard")
-
-
-@require_POST
-def delete_archived_report(request, execution_id):
-    artifacts = _get_archived_artifacts(execution_id)
-    if not artifacts:
-        messages.error(request, "No archived report files were found to delete.")
-        return redirect(f"{reverse('dashboard')}?tab=bin")
-
-    report_path = REPORTS_ROOT / execution_id
-    if report_path.is_symlink():
-        raise Http404("Test run not found")
-    if report_path.exists():
-        report_dir = _get_execution_directory(execution_id)
-        status_path = report_dir / "status.json"
-        if status_path.is_file():
-            try:
-                status_data = json.loads(status_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                logging.exception(
-                    "Could not read status for archived report run %s",
-                    execution_id,
-                )
-                messages.error(request, "Could not verify the report run status.")
-                return redirect(f"{reverse('dashboard')}?tab=bin")
-            if status_data.get("status") in {"running", "stopping"}:
-                messages.error(
-                    request,
-                    "A running or stopping report cannot be permanently deleted.",
-                )
-                return redirect(f"{reverse('dashboard')}?tab=bin")
-
-    try:
-        _cleanup_archive_run_directories(execution_id, delete_files=True)
-        if report_path.exists():
-            shutil.rmtree(report_path)
-    except OSError:
-        logging.exception("Could not permanently delete report run %s", execution_id)
-        messages.error(request, "Could not permanently delete the archived report.")
-        return redirect(f"{reverse('dashboard')}?tab=bin")
-
-    messages.success(request, f"Report run {execution_id} was permanently deleted.")
-    return redirect(f"{reverse('dashboard')}?tab=bin")
-
-
 @require_POST
 def delete_test_run(request, execution_id):
-    report_dir = _get_execution_directory(execution_id)
+    """Move an active test run straight to Archive / Bin."""
+    report_dir = _get_execution_directory(execution_id, allow_archive=False)
     status_path = report_dir / "status.json"
 
     if status_path.is_file():
@@ -1659,124 +1465,87 @@ def delete_test_run(request, execution_id):
         except (OSError, ValueError):
             pass
 
-    shutil.rmtree(report_dir)
+    if ARCHIVE_ROOT.is_symlink():
+        messages.error(request, "Archive directory is invalid.")
+        return redirect("dashboard")
+
+    ARCHIVE_ROOT.mkdir(parents=True, exist_ok=True)
+    destination = ARCHIVE_ROOT / execution_id
+
+    if destination.exists() or destination.is_symlink():
+        messages.error(request, "This report is already in Archive / Bin.")
+        return redirect("dashboard")
+
+    try:
+        shutil.move(str(report_dir), str(destination))
+    except OSError:
+        logging.exception("Could not move report run %s to Archive / Bin", execution_id)
+        messages.error(request, "Could not move this report to Archive / Bin.")
+        return redirect("dashboard")
 
     messages.success(
         request,
-        f"Deleted test run {execution_id} and all its artifacts."
+        f"Moved test run {execution_id} to Archive / Bin. "
+        "It will be permanently deleted 30 days after execution time."
     )
-
     return redirect("dashboard")
 
 
-@require_GET
-def download_report_bundle(request, execution_id):
-    report_dir = _get_execution_directory(execution_id)
-    zip_buffer = io.BytesIO()
-    added = 0
+@require_POST
+def restore_archived_report(request, execution_id):
+    """Restore a report from Archive / Bin back to Active Reports."""
+    if not _is_valid_execution_id(execution_id) or ARCHIVE_ROOT.is_symlink():
+        raise Http404("Archived report not found")
 
-    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
-        html_files = (
-            report_dir / "html" / "report.html",
-            report_dir / "html" / f"{execution_id}.html",
+    archived_dir = ARCHIVE_ROOT / execution_id
+    if not archived_dir.is_dir() or archived_dir.is_symlink():
+        messages.error(request, "Archived report was not found.")
+        return redirect(f"{reverse('dashboard')}?tab=bin")
+
+    resolved_archived = archived_dir.resolve()
+    if resolved_archived.parent != ARCHIVE_ROOT.resolve():
+        raise Http404("Archived report not found")
+
+    destination = REPORTS_ROOT / execution_id
+    if destination.exists() or destination.is_symlink():
+        messages.error(
+            request,
+            "A report with this ID already exists in Active Reports.",
         )
-        html_path = next(
-            (p for p in html_files if p.is_file() and not p.is_symlink()),
-            None,
-        )
-        if html_path:
-            zip_file.write(html_path, arcname=f"{execution_id}_report.html")
-            added += 1
+        return redirect(f"{reverse('dashboard')}?tab=bin")
 
-        pdf_path = report_dir / "pdf" / "report.pdf"
-        if pdf_path.is_file() and not pdf_path.is_symlink():
-            zip_file.write(pdf_path, arcname=f"{execution_id}_report.pdf")
-            added += 1
+    try:
+        shutil.move(str(resolved_archived), str(destination))
+    except OSError:
+        logging.exception("Could not restore archived report run %s", execution_id)
+        messages.error(request, "Could not restore the archived report.")
+        return redirect(f"{reverse('dashboard')}?tab=bin")
 
-    if added == 0:
-        raise Http404("No HTML or PDF report found to bundle.")
-
-    zip_buffer.seek(0)
-    response = HttpResponse(zip_buffer.getvalue(), content_type="application/zip")
-    response["Content-Disposition"] = (
-        f'attachment; filename="{execution_id}_reports.zip"'
-    )
-    return response
+    messages.success(request, f"Report run {execution_id} restored to Active Reports.")
+    return redirect("dashboard")
 
 
 @require_POST
-def open_mail_draft(request, execution_id):
-    report_dir = _get_execution_directory(execution_id)
-    zip_path = report_dir / f"{execution_id}_reports.zip"
+def delete_archived_report(request, execution_id):
+    """Permanently delete a report from Archive / Bin immediately."""
+    if not _is_valid_execution_id(execution_id) or ARCHIVE_ROOT.is_symlink():
+        raise Http404("Archived report not found")
 
-    added = 0
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
-        html_files = (
-            report_dir / "html" / "report.html",
-            report_dir / "html" / f"{execution_id}.html",
-        )
-        html_path = next(
-            (p for p in html_files if p.is_file() and not p.is_symlink()),
-            None,
-        )
-        if html_path:
-            zip_file.write(html_path, arcname=f"{execution_id}_report.html")
-            added += 1
+    archived_dir = ARCHIVE_ROOT / execution_id
+    if not archived_dir.is_dir() or archived_dir.is_symlink():
+        messages.error(request, "Archived report was not found.")
+        return redirect(f"{reverse('dashboard')}?tab=bin")
 
-        pdf_path = report_dir / "pdf" / "report.pdf"
-        if pdf_path.is_file() and not pdf_path.is_symlink():
-            zip_file.write(pdf_path, arcname=f"{execution_id}_report.pdf")
-            added += 1
-
-    if added == 0:
-        if zip_path.exists():
-            zip_path.unlink()
-        return JsonResponse(
-            {"error": "No HTML or PDF report found to attach."},
-            status=404,
-        )
-
-    entry = _build_report_entry(execution_id, report_dir)
-    summary = entry.get("summary") or {}
-    subject = f"[Sprouter QA] {entry['suite_name']} - {entry['status'].upper()}"
-    body = "\n".join([
-        "Hello,",
-        "",
-        f"Please find the attached test execution report (HTML & PDF) for {entry['suite_name']}.",
-        "",
-        f"Status: {entry['status'].upper()}",
-        f"Browser: {entry['browser']}",
-        f"Executed At: {entry['started_at']}",
-        f"Verdict: {summary.get('verdict', '-')}",
-        f"Passed: {summary.get('passed', 0)} | Failed: {summary.get('failed', 0)} | Skipped: {summary.get('skipped', 0)}",
-        f"Duration: {summary.get('duration_seconds', '-')}s",
-    ])
-
-    def _esc(text):
-        return text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-
-    applescript = f'''
-tell application "Mail"
-    activate
-    set newMessage to make new outgoing message with properties {{subject:"{_esc(subject)}", content:"{_esc(body)}" & return & return, visible:true}}
-    tell newMessage
-        make new attachment with properties {{file name:POSIX file "{_esc(str(zip_path.resolve()))}"}} at after the last paragraph
-    end tell
-end tell
-'''
+    resolved_archived = archived_dir.resolve()
+    if resolved_archived.parent != ARCHIVE_ROOT.resolve():
+        raise Http404("Archived report not found")
 
     try:
-        subprocess.run(
-            ["osascript", "-e", applescript],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        return JsonResponse({"ok": True})
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as error:
-        logging.exception("Could not open Mail draft for %s", execution_id)
-        return JsonResponse(
-            {"error": f"Could not open Apple Mail draft: {error}"},
-            status=500,
-        )
+        shutil.rmtree(resolved_archived)
+    except OSError:
+        logging.exception("Could not permanently delete report run %s", execution_id)
+        messages.error(request, "Could not permanently delete the archived report.")
+        return redirect(f"{reverse('dashboard')}?tab=bin")
+
+    messages.success(request, f"Report run {execution_id} was permanently deleted.")
+    return redirect(f"{reverse('dashboard')}?tab=bin")

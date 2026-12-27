@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
-
+import zipfile
 from django.test import SimpleTestCase
 from django.urls import reverse
 

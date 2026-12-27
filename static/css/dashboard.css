@@ -1257,6 +1257,15 @@ button:disabled,
     border-color: transparent;
 }
 
+
+/* Email Report button loading state */
+.btn-email-redirect:disabled {
+    opacity: 0.55;
+    cursor: wait;
+    pointer-events: none;
+}
+
+
 /* ===== RESPONSIVE ===== */
 @media (max-width: 1180px) {
     .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }

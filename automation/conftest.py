@@ -325,7 +325,6 @@ def context(browser, browser_context_args, request):
     ctx.tracing.stop(path=str(trace_path))
     ctx.close()
 
-
 @pytest.fixture
 def page(context):
     context.clear_cookies()
@@ -491,6 +490,7 @@ def pytest_configure(config):
         "screenshots",
         "logs",
         "traces",
+        "videos",
     ):
         (report_dir / folder).mkdir(
             parents=True,
@@ -499,6 +499,7 @@ def pytest_configure(config):
 
     config.screenshot_dir = report_dir / "screenshots"
     config.trace_dir = report_dir / "traces"
+    config.video_dir = report_dir / "videos"
     config.pdf_path = report_dir / "pdf" / "report.pdf"
 
     config.option.htmlpath = str(html_report)
