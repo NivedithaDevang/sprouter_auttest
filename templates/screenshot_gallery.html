@@ -4,43 +4,79 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Login Test Screenshots | Sprouter Automation Platform</title>
-    <link rel="stylesheet" href="{% static 'css/dashboard.css' %}?v=4">
+    <title>Test Screenshots | Sprouter Automation Platform</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap"
+        rel="stylesheet"
+    >
+    <link rel="stylesheet" href="{% static 'css/dashboard.css' %}?v=13">
 </head>
 <body>
-    <div class="container">
-        <header>
-            <div class="brand-wrapper">
+    <div class="app-shell">
+        <aside class="sidebar">
+            <div class="sidebar-brand">
                 <img src="{% static 'images/logo.png' %}" alt="Sprouter Logo" class="brand-logo">
-                <div>
-                    <h1>Login Test Screenshots</h1>
-                    <p>Execution ID: {{ execution_id }}</p>
+                <div class="brand-text">
+                    <h1>Sprouter</h1>
+                    <span>QA Automation</span>
                 </div>
             </div>
-            <a href="{% url 'dashboard' %}" class="btn-link">Back to Dashboard</a>
-        </header>
 
-        <main>
-            <section class="reports screenshot-gallery">
-                <h2>All Screenshots</h2>
-                {% if screenshots %}
-                    <div class="screenshot-grid">
-                        {% for screenshot in screenshots %}
-                            <figure class="screenshot-card">
-                                <a href="{{ screenshot.url }}" target="_blank">
-                                    <img src="{{ screenshot.url }}"
-                                         alt="Screenshot {{ screenshot.name }}"
-                                         loading="lazy">
-                                </a>
-                                <figcaption>{{ screenshot.name }}</figcaption>
-                            </figure>
-                        {% endfor %}
+            <nav class="sidebar-nav">
+                <span class="nav-label">Navigation</span>
+                <a href="{% url 'dashboard' %}" class="nav-item active">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <polyline points="15 18 9 12 15 6"/>
+                    </svg>
+                    <span>Back to Dashboard</span>
+                </a>
+            </nav>
+        </aside>
+
+        <div class="main-wrapper">
+            <header class="topbar">
+                <div class="topbar-left">
+                    <h2>Test Execution Screenshots</h2>
+                    <p>Execution ID: <span class="exec-id">{{ execution_id }}</span></p>
+                </div>
+                <div class="topbar-right">
+                    <a href="{% url 'dashboard' %}" class="btn-link">Back to Dashboard</a>
+                </div>
+            </header>
+
+            <main class="content">
+                <section class="reports neu-panel screenshot-gallery">
+                    <div class="reports-header">
+                        <div>
+                            <h2>All Screenshots</h2>
+                            <p class="timezone-label">Click any screenshot to open it in full resolution.</p>
+                        </div>
+                        {% if screenshots %}
+                            <span class="report-count">{{ screenshots|length }} Captured</span>
+                        {% endif %}
                     </div>
-                {% else %}
-                    <p class="empty-state">No screenshots are available for this test execution.</p>
-                {% endif %}
-            </section>
-        </main>
+
+                    {% if screenshots %}
+                        <div class="screenshot-grid">
+                            {% for screenshot in screenshots %}
+                                <figure class="screenshot-card neu-card">
+                                    <a href="{{ screenshot.url }}" target="_blank">
+                                        <img src="{{ screenshot.url }}"
+                                             alt="Screenshot {{ screenshot.name }}"
+                                             loading="lazy">
+                                    </a>
+                                    <figcaption>{{ screenshot.name }}</figcaption>
+                                </figure>
+                            {% endfor %}
+                        </div>
+                    {% else %}
+                        <p class="empty-state">No screenshots are available for this test execution.</p>
+                    {% endif %}
+                </section>
+            </main>
+        </div>
     </div>
 </body>
 </html>

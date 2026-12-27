@@ -30,10 +30,6 @@ from django.views.decorators.http import require_GET, require_POST
 from automation.config import settings as automation_settings
 
 
-# ==================================================
-# PROJECT CONFIGURATION
-# ==================================================
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REPORTS_ROOT = PROJECT_ROOT / "reports"
 ARCHIVE_ROOT = REPORTS_ROOT / "archive"
@@ -48,10 +44,7 @@ _EXECUTION_HEARTBEATS = {}
 _EXECUTION_PROCESSES_LOCK = threading.Lock()
 DASHBOARD_HEARTBEAT_TIMEOUT_SECONDS = 30
 
-
-# ==================================================
-# BROWSER CONFIGURATION
-# ==================================================
+VALID_STATUS_FILTERS = {"all", "completed", "failed", "stopped"}
 
 BROWSER_OPTIONS = {
     "chrome": {
@@ -73,10 +66,6 @@ def _get_browser_config(request):
     return BROWSER_OPTIONS.get(browser_key, BROWSER_OPTIONS[DEFAULT_BROWSER_KEY])
 
 
-# ==================================================
-# TEST SUITE CONFIGURATION
-# ==================================================
-
 TEST_SUITES = {
     "login": {
         "name": "Login Tests",
@@ -92,10 +81,6 @@ TEST_SUITES = {
     },
 }
 
-
-# ==================================================
-# REPORT DIRECTORY - UTC
-# ==================================================
 
 def create_report_directory():
     REPORTS_ROOT.mkdir(parents=True, exist_ok=True)
@@ -116,10 +101,6 @@ def create_report_directory():
         "pdf_report": pdf_report,
     }
 
-
-# ==================================================
-# GLOBAL TEST EXECUTION LOCK
-# ==================================================
 
 def _acquire_execution_lock():
     REPORTS_ROOT.mkdir(parents=True, exist_ok=True)
@@ -279,10 +260,6 @@ def _get_active_execution_id():
     return None
 
 
-# ==================================================
-# UTC TIMESTAMP FORMATTER
-# ==================================================
-
 def _format_utc_timestamp(timestamp):
     if not timestamp:
         return ""
@@ -313,10 +290,6 @@ def _format_execution_time(execution_id):
 
     return started_at.strftime("%d %b %Y, %I:%M:%S %p UTC")
 
-
-# ==================================================
-# GOOGLE SHEETS CSV DOWNLOADS
-# ==================================================
 
 def _fetch_google_sheet_csv(csv_url):
     request = Request(
@@ -410,10 +383,6 @@ def download_all_csv(request):
     ]
     return _download_csv_zip(csv_files, "sprouter_all_test_data.zip")
 
-
-# ==================================================
-# DASHBOARD WITH PAGINATION
-# ==================================================
 
 def _report_artifact_files(report_dir):
     artifacts = []
@@ -652,13 +621,17 @@ def _build_report_entry(execution_id, report_dir, archived=False):
 def dashboard(request):
     _archive_expired_reports()
     is_archive_tab = request.GET.get("tab") == "bin"
+    status_filter = request.GET.get("status", "all").lower().strip()
+    if status_filter not in VALID_STATUS_FILTERS:
+        status_filter = "all"
+
     archived_ids = _archived_execution_ids()
-    reports = []
+    all_reports = []
 
     if is_archive_tab:
         for execution_id in sorted(archived_ids, reverse=True):
             report_dir = REPORTS_ROOT / execution_id
-            reports.append(
+            all_reports.append(
                 _build_report_entry(execution_id, report_dir, archived=True)
             )
     elif REPORTS_ROOT.exists():
@@ -670,9 +643,23 @@ def dashboard(request):
                 or folder.name in archived_ids
             ):
                 continue
-            reports.append(_build_report_entry(folder.name, folder))
+            all_reports.append(_build_report_entry(folder.name, folder))
 
-    paginator = Paginator(reports, 5)
+    status_counts = {
+        "all": len(all_reports),
+        "completed": sum(1 for r in all_reports if r["status"] == "completed"),
+        "failed": sum(1 for r in all_reports if r["status"] == "failed"),
+        "stopped": sum(1 for r in all_reports if r["status"] == "stopped"),
+    }
+
+    if status_filter != "all":
+        filtered_reports = [
+            r for r in all_reports if r["status"] == status_filter
+        ]
+    else:
+        filtered_reports = all_reports
+
+    paginator = Paginator(filtered_reports, 5)
     page_number = request.GET.get("page")
     page_obj = paginator.get_page(page_number)
     active_execution_id = _get_active_execution_id()
@@ -680,7 +667,10 @@ def dashboard(request):
     return render(request, "dashboard.html", {
         "reports": page_obj,
         "page_obj": page_obj,
-        "total_reports": paginator.count,
+        "total_reports": status_counts["all"],
+        "filtered_total": paginator.count,
+        "status_filter": status_filter,
+        "status_counts": status_counts,
         "active_tab": "bin" if is_archive_tab else "active",
         "is_archive_tab": is_archive_tab,
         "execution_running": (
@@ -689,10 +679,6 @@ def dashboard(request):
         "active_execution_id": active_execution_id,
     })
 
-
-# ==================================================
-# DYNAMIC TEST CASE COLLECTION
-# ==================================================
 
 def _get_test_cases(suite_key, browser_key=DEFAULT_BROWSER_KEY):
     suite = TEST_SUITES.get(suite_key)
@@ -786,10 +772,6 @@ def _get_test_cases(suite_key, browser_key=DEFAULT_BROWSER_KEY):
     return test_cases
 
 
-# ==================================================
-# TEST CASES API
-# ==================================================
-
 @require_GET
 def test_cases(request, suite):
     try:
@@ -809,10 +791,6 @@ def test_cases(request, suite):
         }, status=400)
 
 
-# ==================================================
-# EXECUTION STATUS
-# ==================================================
-
 def _write_execution_status(report_dir, status, message, process_id=None):
     status_data = {
         "status": status,
@@ -831,10 +809,6 @@ def _write_execution_status(report_dir, status, message, process_id=None):
         encoding="utf-8"
     )
 
-
-# ==================================================
-# MONITOR PYTEST PROCESS
-# ==================================================
 
 def _request_process_stop(execution_id, report_dir, process, reason):
     with _EXECUTION_PROCESSES_LOCK:
@@ -1037,10 +1011,6 @@ def _monitor_process(process, report_dir, suite_name, lock_file):
         _release_execution_lock(lock_file)
 
 
-# ==================================================
-# START TEST EXECUTION
-# ==================================================
-
 def _start_test_execution(
     request,
     report_paths,
@@ -1124,10 +1094,6 @@ def _start_test_execution(
             f"Could not start {suite_name}: {error}"
         )
 
-
-# ==================================================
-# COMMON TEST SUITE RUNNER - MULTIPLE CASES
-# ==================================================
 
 def _run_suite(request, suite_key):
     suite = TEST_SUITES.get(suite_key)
@@ -1240,10 +1206,6 @@ def run_reset_password_tests(request):
     return _run_suite(request, "reset")
 
 
-# ==================================================
-# RUN ALL TEST SUITES
-# ==================================================
-
 @require_POST
 def run_all_suites(request):
     lock_file = _acquire_execution_lock()
@@ -1295,10 +1257,6 @@ def run_all_suites(request):
 
     return redirect("dashboard")
 
-
-# ==================================================
-# EXECUTION LOCK & STATUS APIs
-# ==================================================
 
 @require_GET
 def execution_lock_status(request):
@@ -1423,10 +1381,6 @@ def execution_status(request, execution_id):
         if key in status_data
     })
 
-
-# ==================================================
-# REPORT ARTIFACT VIEWS
-# ==================================================
 
 def view_html_report(request, execution_id):
     report_dir = _get_execution_directory(execution_id)
@@ -1713,3 +1667,116 @@ def delete_test_run(request, execution_id):
     )
 
     return redirect("dashboard")
+
+
+@require_GET
+def download_report_bundle(request, execution_id):
+    report_dir = _get_execution_directory(execution_id)
+    zip_buffer = io.BytesIO()
+    added = 0
+
+    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
+        html_files = (
+            report_dir / "html" / "report.html",
+            report_dir / "html" / f"{execution_id}.html",
+        )
+        html_path = next(
+            (p for p in html_files if p.is_file() and not p.is_symlink()),
+            None,
+        )
+        if html_path:
+            zip_file.write(html_path, arcname=f"{execution_id}_report.html")
+            added += 1
+
+        pdf_path = report_dir / "pdf" / "report.pdf"
+        if pdf_path.is_file() and not pdf_path.is_symlink():
+            zip_file.write(pdf_path, arcname=f"{execution_id}_report.pdf")
+            added += 1
+
+    if added == 0:
+        raise Http404("No HTML or PDF report found to bundle.")
+
+    zip_buffer.seek(0)
+    response = HttpResponse(zip_buffer.getvalue(), content_type="application/zip")
+    response["Content-Disposition"] = (
+        f'attachment; filename="{execution_id}_reports.zip"'
+    )
+    return response
+
+
+@require_POST
+def open_mail_draft(request, execution_id):
+    report_dir = _get_execution_directory(execution_id)
+    zip_path = report_dir / f"{execution_id}_reports.zip"
+
+    added = 0
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
+        html_files = (
+            report_dir / "html" / "report.html",
+            report_dir / "html" / f"{execution_id}.html",
+        )
+        html_path = next(
+            (p for p in html_files if p.is_file() and not p.is_symlink()),
+            None,
+        )
+        if html_path:
+            zip_file.write(html_path, arcname=f"{execution_id}_report.html")
+            added += 1
+
+        pdf_path = report_dir / "pdf" / "report.pdf"
+        if pdf_path.is_file() and not pdf_path.is_symlink():
+            zip_file.write(pdf_path, arcname=f"{execution_id}_report.pdf")
+            added += 1
+
+    if added == 0:
+        if zip_path.exists():
+            zip_path.unlink()
+        return JsonResponse(
+            {"error": "No HTML or PDF report found to attach."},
+            status=404,
+        )
+
+    entry = _build_report_entry(execution_id, report_dir)
+    summary = entry.get("summary") or {}
+    subject = f"[Sprouter QA] {entry['suite_name']} - {entry['status'].upper()}"
+    body = "\n".join([
+        "Hello,",
+        "",
+        f"Please find the attached test execution report (HTML & PDF) for {entry['suite_name']}.",
+        "",
+        f"Status: {entry['status'].upper()}",
+        f"Browser: {entry['browser']}",
+        f"Executed At: {entry['started_at']}",
+        f"Verdict: {summary.get('verdict', '-')}",
+        f"Passed: {summary.get('passed', 0)} | Failed: {summary.get('failed', 0)} | Skipped: {summary.get('skipped', 0)}",
+        f"Duration: {summary.get('duration_seconds', '-')}s",
+    ])
+
+    def _esc(text):
+        return text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+    applescript = f'''
+tell application "Mail"
+    activate
+    set newMessage to make new outgoing message with properties {{subject:"{_esc(subject)}", content:"{_esc(body)}" & return & return, visible:true}}
+    tell newMessage
+        make new attachment with properties {{file name:POSIX file "{_esc(str(zip_path.resolve()))}"}} at after the last paragraph
+    end tell
+end tell
+'''
+
+    try:
+        subprocess.run(
+            ["osascript", "-e", applescript],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        return JsonResponse({"ok": True})
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as error:
+        logging.exception("Could not open Mail draft for %s", execution_id)
+        return JsonResponse(
+            {"error": f"Could not open Apple Mail draft: {error}"},
+            status=500,
+        )

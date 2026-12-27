@@ -10,611 +10,721 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link
-        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
         rel="stylesheet"
     >
 
-    <link rel="stylesheet" href="{% static 'css/dashboard.css' %}?v=12">
+    <link rel="stylesheet" href="{% static 'css/dashboard.css' %}?v=14">
 </head>
 
 <body>
 
-<div class="container">
+<div class="app-shell">
 
-    <!-- HEADER -->
-    <header class="topbar">
-        <div class="brand-wrapper">
+    <!-- SIDEBAR -->
+    <aside class="sidebar" id="sidebar">
+        <div class="sidebar-brand">
             <img
                 src="{% static 'images/logo.png' %}"
                 alt="Sprouter Logo"
                 class="brand-logo"
             >
-            <div>
-                <h1>Sprouter Automation Platform</h1>
+            <div class="brand-text">
+                <h1>Sprouter</h1>
+                <span>QA Automation</span>
+            </div>
+        </div>
+
+        <nav class="sidebar-nav" aria-label="Primary navigation">
+            <span class="nav-label">Workspace</span>
+
+            <a href="#modules" class="nav-item active">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="3" width="7" height="7" rx="2"/>
+                    <rect x="14" y="3" width="7" height="7" rx="2"/>
+                    <rect x="3" y="14" width="7" height="7" rx="2"/>
+                    <rect x="14" y="14" width="7" height="7" rx="2"/>
+                </svg>
+                <span>Test Modules</span>
+            </a>
+
+            <a href="#downloads" class="nav-item">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="7 10 12 15 17 10"/>
+                    <line x1="12" y1="15" x2="12" y2="3"/>
+                </svg>
+                <span>Test Data CSVs</span>
+            </a>
+
+            <span class="nav-label">Reports</span>
+
+            <a href="?tab=active#reports" class="nav-item {% if not is_archive_tab %}active-sub{% endif %}">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                    <polyline points="14 2 14 8 20 8"/>
+                    <line x1="8" y1="13" x2="16" y2="13"/>
+                    <line x1="8" y1="17" x2="14" y2="17"/>
+                </svg>
+                <span>Active Reports</span>
+                {% if not is_archive_tab and total_reports %}
+                    <span class="nav-badge">{{ total_reports }}</span>
+                {% endif %}
+            </a>
+
+            <a href="?tab=bin#reports" class="nav-item {% if is_archive_tab %}active-sub{% endif %}">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="3 6 5 6 21 6"/>
+                    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+                    <path d="M10 11v6M14 11v6"/>
+                </svg>
+                <span>Archive / Bin</span>
+            </a>
+        </nav>
+
+        <div class="sidebar-footer">
+            <div class="sidebar-engine-card">
+                <div class="engine-row">
+                    <span class="engine-label">Engine</span>
+                    <span class="engine-pill">Playwright</span>
+                </div>
+                <div class="engine-row">
+                    <span class="engine-label">Runner</span>
+                    <span class="engine-pill">Pytest</span>
+                </div>
+            </div>
+        </div>
+    </aside>
+
+    <!-- MAIN CONTENT -->
+    <div class="main-wrapper">
+
+        <!-- TOP COMMAND BAR -->
+        <header class="topbar">
+            <div class="topbar-left">
+                <h2>Sprouter Automation Platform</h2>
                 <p>Playwright &amp; Pytest Execution Dashboard</p>
             </div>
-        </div>
 
-        <div
-            class="header-status {% if execution_running %}is-running{% endif %}"
-            id="headerStatusBadge"
-        >
-            <span class="status-dot"></span>
-            <span id="headerStatusText">
-                {% if execution_running %}
-                    Test Running...
-                {% else %}
-                    System Ready
-                {% endif %}
-            </span>
-        </div>
-
-        <form
-            method="POST"
-            id="executionStopForm"
-            {% if active_execution_id %}
-                action="{% url 'stop_execution' active_execution_id %}"
-            {% endif %}
-            {% if not active_execution_id %}hidden{% endif %}
-        >
-            {% csrf_token %}
-            <button type="submit" class="btn-danger">STOP RUNNING</button>
-        </form>
-    </header>
-
-    <main>
-
-        <!-- DJANGO MESSAGES -->
-        {% if messages %}
-            <div class="messages">
-                {% for message in messages %}
-                    <div class="alert">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <circle cx="12" cy="12" r="10"/>
-                            <path d="M12 16v-4M12 8h.01"/>
-                        </svg>
-                        <span>{{ message }}</span>
-                    </div>
-                {% endfor %}
-            </div>
-        {% endif %}
-
-        <!-- REFRESH REPORT MESSAGE -->
-        <div
-            id="refreshReportMessage"
-            class="refresh-report-message {% if execution_running %}visible{% endif %}"
-        >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="12" cy="12" r="10"/>
-                <path d="M12 8v4l3 2"/>
-            </svg>
-            <span>
-                Test execution is in progress.
-                Please refresh this page after execution finishes to view the latest report.
-            </span>
-        </div>
-
-        <!-- EXECUTION LOCK MESSAGE -->
-        <div
-            id="executionLockMessage"
-            class="execution-lock-message {% if execution_running %}visible{% endif %}"
-        >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-            </svg>
-            <span>
-                Another test execution is currently running.
-                Please wait until it finishes before starting a new suite.
-            </span>
-        </div>
-
-        <!-- TEST MODULES -->
-        <section class="section">
-            <div class="section-header">
-                <div>
-                    <h2>Test Modules</h2>
-                    <p>
-                        Select a module, choose an execution mode,
-                        and start your automated tests.
-                    </p>
-                </div>
-            </div>
-
-            <div class="grid-4">
-
-                <!-- LOGIN TESTING -->
-                <div class="module-card">
-                    <div class="card-top">
-                        <div class="icon-box icon-indigo">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <rect x="3" y="11" width="18" height="11" rx="2"/>
-                                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-                            </svg>
-                        </div>
-                        <h3>Login Testing</h3>
-                        <p>Execute valid, invalid, and edge-case login scenarios.</p>
-                    </div>
-
-                    <form
-                        method="POST"
-                        action="{% url 'run_login_tests' %}"
-                        class="suite-form"
-                        data-case-url="{% url 'test_cases' 'login' %}"
-                    >
-                        {% csrf_token %}
-                        <input type="hidden" name="browser" value="chrome">
-
-                        <div class="execution-options">
-                            <label>
-                                <input type="radio" name="run_mode" value="all" checked>
-                                Run All Tests
-                            </label>
-
-                            <label>
-                                <input type="radio" name="run_mode" value="single">
-                                Run Particular Test Cases
-                            </label>
-
-                            <div class="selected-cases-summary" hidden>
-                                <span class="selected-cases-text">0 cases selected</span>
-                                <button type="button" class="edit-cases-btn">Edit</button>
-                            </div>
-                        </div>
-
-                        <button
-                            type="submit"
-                            class="btn-primary run-test-button"
-                            {% if execution_running %}disabled{% endif %}
-                        >
-                            Run Login Tests
-                        </button>
-                    </form>
-                </div>
-
-                <!-- SIGNUP TESTING -->
-                <div class="module-card">
-                    <div class="card-top">
-                        <div class="icon-box icon-indigo">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
-                                <circle cx="9" cy="7" r="4"/>
-                                <line x1="19" y1="8" x2="19" y2="14"/>
-                                <line x1="22" y1="11" x2="16" y2="11"/>
-                            </svg>
-                        </div>
-                        <h3>Signup Testing</h3>
-                        <p>Individual and business signup with OTP verification.</p>
-                    </div>
-
-                    <form
-                        method="POST"
-                        action="{% url 'run_signup_tests' %}"
-                        class="suite-form"
-                        data-case-url="{% url 'test_cases' 'signup' %}"
-                    >
-                        {% csrf_token %}
-                        <input type="hidden" name="browser" value="chrome">
-
-                        <div class="execution-options">
-                            <label>
-                                <input type="radio" name="run_mode" value="all" checked>
-                                Run All Tests
-                            </label>
-
-                            <label>
-                                <input type="radio" name="run_mode" value="single">
-                                Run Particular Test Cases
-                            </label>
-
-                            <div class="selected-cases-summary" hidden>
-                                <span class="selected-cases-text">0 cases selected</span>
-                                <button type="button" class="edit-cases-btn">Edit</button>
-                            </div>
-                        </div>
-
-                        <button
-                            type="submit"
-                            class="btn-primary run-test-button"
-                            {% if execution_running %}disabled{% endif %}
-                        >
-                            Run Signup Tests
-                        </button>
-                    </form>
-                </div>
-
-                <!-- PASSWORD RESET TESTING -->
-                <div class="module-card">
-                    <div class="card-top">
-                        <div class="icon-box icon-indigo">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
-                                <path d="M3 3v5h5"/>
-                            </svg>
-                        </div>
-                        <h3>Password Reset</h3>
-                        <p>Forgot password flow and email link verification.</p>
-                    </div>
-
-                    <form
-                        method="POST"
-                        action="{% url 'run_reset_password_tests' %}"
-                        class="suite-form"
-                        data-case-url="{% url 'test_cases' 'reset' %}"
-                    >
-                        {% csrf_token %}
-                        <input type="hidden" name="browser" value="chrome">
-
-                        <div class="execution-options">
-                            <label>
-                                <input type="radio" name="run_mode" value="all" checked>
-                                Run All Tests
-                            </label>
-
-                            <label>
-                                <input type="radio" name="run_mode" value="single">
-                                Run Particular Test Cases
-                            </label>
-
-                            <div class="selected-cases-summary" hidden>
-                                <span class="selected-cases-text">0 cases selected</span>
-                                <button type="button" class="edit-cases-btn">Edit</button>
-                            </div>
-                        </div>
-
-                        <button
-                            type="submit"
-                            class="btn-primary run-test-button"
-                            {% if execution_running %}disabled{% endif %}
-                        >
-                            Run Reset Tests
-                        </button>
-                    </form>
-                </div>
-
-                <!-- RUN ALL SUITES -->
-                <div class="module-card card-featured">
-                    <div class="card-top">
-                        <div class="icon-box icon-purple">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <polygon points="5 3 19 12 5 21 5 3"/>
-                            </svg>
-                        </div>
-                        <h3>Run All Suites</h3>
-                        <p>Execute Login, Signup, and Reset automation together.</p>
-                    </div>
-
-                    <form method="POST" action="{% url 'run_all_suites' %}" class="run-all-form">
-                        {% csrf_token %}
-                        <input type="hidden" name="browser" value="chrome">
-                        <button
-                            type="submit"
-                            class="btn-gradient run-test-button"
-                            {% if execution_running %}disabled{% endif %}
-                        >
-                            Run All Suites
-                        </button>
-                    </form>
-                </div>
-
-            </div>
-        </section>
-
-        <!-- TEST DATA DOWNLOADS -->
-        <section class="section">
-            <div class="section-header">
-                <div>
-                    <h2>Test Data Downloads</h2>
-                    <p>Fetch the latest CSV test cases directly from Google Sheets.</p>
-                </div>
-            </div>
-
-            <div class="grid-4">
-                <a href="{% url 'download_login_csv' %}" class="download-card">
-                    <div class="download-icon">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                            <polyline points="7 10 12 15 17 10"/>
-                            <line x1="12" y1="15" x2="12" y2="3"/>
-                        </svg>
-                    </div>
-                    <div class="download-meta">
-                        <h3>Login CSV</h3>
-                        <p>Login test cases</p>
-                    </div>
-                </a>
-
-                <a href="{% url 'download_signup_csv' %}" class="download-card">
-                    <div class="download-icon">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                            <polyline points="7 10 12 15 17 10"/>
-                            <line x1="12" y1="15" x2="12" y2="3"/>
-                        </svg>
-                    </div>
-                    <div class="download-meta">
-                        <h3>Signup CSVs</h3>
-                        <p>Individual &amp; Business</p>
-                    </div>
-                </a>
-
-                <a href="{% url 'download_reset_csv' %}" class="download-card">
-                    <div class="download-icon">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                            <polyline points="7 10 12 15 17 10"/>
-                            <line x1="12" y1="15" x2="12" y2="3"/>
-                        </svg>
-                    </div>
-                    <div class="download-meta">
-                        <h3>Reset Password CSV</h3>
-                        <p>Password reset data</p>
-                    </div>
-                </a>
-
-                <a href="{% url 'download_all_csv' %}" class="download-card download-card-all">
-                    <div class="download-icon">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                            <polyline points="7 10 12 15 17 10"/>
-                            <line x1="12" y1="15" x2="12" y2="3"/>
-                        </svg>
-                    </div>
-                    <div class="download-meta">
-                        <h3>All Test Data</h3>
-                        <p>Download all 4 CSVs</p>
-                    </div>
-                </a>
-            </div>
-        </section>
-
-        <!-- TEST REPORTS -->
-        <section class="reports">
-            <nav class="report-tabs" aria-label="Report folders">
-                <a
-                    href="?tab=active"
-                    class="{% if not is_archive_tab %}selected{% endif %}"
-                    {% if not is_archive_tab %}aria-current="page"{% endif %}
+            <div class="topbar-right">
+                <div
+                    class="header-status {% if execution_running %}is-running{% endif %}"
+                    id="headerStatusBadge"
                 >
-                    Active Reports
-                </a>
-                <a
-                    href="?tab=bin"
-                    class="{% if is_archive_tab %}selected{% endif %}"
-                    {% if is_archive_tab %}aria-current="page"{% endif %}
-                >
-                    Archive / Bin
-                </a>
-            </nav>
-
-            <div class="reports-header">
-                <div>
-                    <h2>{% if is_archive_tab %}Archive / Bin{% else %}Active Reports{% endif %}</h2>
-                    <p class="timezone-label">
-                        Reports older than 30 days are archived based on file modified time.
-                        All execution timestamps are displayed in UTC.
-                    </p>
-                </div>
-
-                {% if reports %}
-                    <span class="report-count">
-                        {{ total_reports }} Run{% if total_reports != 1 %}s{% endif %}
+                    <span class="status-dot"></span>
+                    <span id="headerStatusText">
+                        {% if execution_running %}
+                            Test Running...
+                        {% else %}
+                            System Ready
+                        {% endif %}
                     </span>
-                {% endif %}
+                </div>
+
+                <form
+                    method="POST"
+                    id="executionStopForm"
+                    {% if active_execution_id %}
+                        action="{% url 'stop_execution' active_execution_id %}"
+                    {% endif %}
+                    {% if not active_execution_id %}hidden{% endif %}
+                >
+                    {% csrf_token %}
+                    <button type="submit" class="btn-danger btn-stop-top">STOP RUNNING</button>
+                </form>
             </div>
+        </header>
 
-            {% if reports %}
-                <div class="reports-list">
-                    {% for report in reports %}
-                        <div class="report-card
-                            {% if report.status == 'failed' %}border-failed
-                            {% elif report.status == 'completed' %}border-passed
-                            {% elif report.status == 'running' or report.status == 'stopping' %}border-running
-                            {% endif %}
-                        ">
-                            <div class="report-main">
-                                <div class="report-title-row">
-                                    <h3>{{ report.suite_name }}</h3>
+        <main class="content">
 
-                                    <span
-                                        class="execution-status"
-                                        id="status-{{ report.execution_id }}"
-                                        data-status-url="{% url 'execution_status' report.execution_id %}"
-                                        data-status="{{ report.status }}"
-                                    >
-                                        {% if report.status == "running" %}
-                                            <span class="pill pill-running">RUNNING</span>
-                                        {% elif report.status == "stopping" %}
-                                            <span class="pill pill-running">STOPPING</span>
-                                        {% elif report.status == "completed" %}
-                                            <span class="pill pill-passed">COMPLETED</span>
-                                        {% elif report.status == "failed" %}
-                                            <span class="pill pill-failed">FAILED</span>
-                                        {% elif report.status == "stopped" %}
-                                            <span class="pill pill-neutral">STOPPED</span>
-                                        {% else %}
-                                            <span class="pill pill-neutral">UNKNOWN</span>
-                                        {% endif %}
-                                    </span>
-
-                                    <code class="exec-id">{{ report.execution_id }}</code>
-                                </div>
-
-                                <div class="report-meta-row">
-                                    {% if report.browser %}
-                                        <span><strong>Browser:</strong> {{ report.browser }}</span>
-                                    {% endif %}
-
-                                    {% if report.started_at %}
-                                        <span><strong>Executed:</strong> {{ report.started_at }}</span>
-                                    {% endif %}
-
-                                    {% if report.generated_at %}
-                                        <span><strong>Generated:</strong> {{ report.generated_at }}</span>
-                                    {% endif %}
-
-                                    {% if report.summary.duration_seconds != None %}
-                                        <span><strong>Duration:</strong> {{ report.summary.duration_seconds }}s</span>
-                                    {% endif %}
-                                </div>
-
-                                {% if report.summary %}
-                                    <div class="summary-bar">
-                                        <span class="stat-pill {% if report.summary.verdict == 'PASSED' %}stat-passed{% else %}stat-failed{% endif %}">
-                                            {{ report.summary.verdict }}
-                                        </span>
-                                        <span class="stat-item text-pass">
-                                            <strong>{{ report.summary.passed }}</strong> passed
-                                        </span>
-                                        <span class="stat-item text-fail">
-                                            <strong>{{ report.summary.failed }}</strong> failed
-                                        </span>
-                                        <span class="stat-item text-skip">
-                                            <strong>{{ report.summary.skipped }}</strong> skipped
-                                        </span>
-                                    </div>
-                                {% else %}
-                                    <p class="empty-state">
-                                        {% if report.status_message %}
-                                            {{ report.status_message }}
-                                        {% else %}
-                                            Test result summary will appear when execution finishes.
-                                        {% endif %}
-                                    </p>
-                                {% endif %}
-                            </div>
-
-                            <!-- REPORT ACTIONS -->
-                            <div class="report-actions">
-                                {% if not is_archive_tab and report.status == "running" %}
-                                    <form
-                                        method="POST"
-                                        action="{% url 'stop_execution' report.execution_id %}"
-                                    >
-                                        {% csrf_token %}
-                                        <button type="submit" class="btn-danger">
-                                            STOP RUNNING
-                                        </button>
-                                    </form>
-                                {% endif %}
-
-                                {% if report.html_available %}
-                                    <a
-                                        href="{% url 'view_html_report' report.execution_id %}"
-                                        target="_blank"
-                                        class="btn-link"
-                                    >
-                                        HTML Report
-                                    </a>
-                                {% else %}
-                                    <span class="action-muted">No HTML</span>
-                                {% endif %}
-
-                                {% if report.pdf_available %}
-                                    <a
-                                        href="{% url 'view_pdf_report' report.execution_id %}"
-                                        target="_blank"
-                                        class="btn-link"
-                                    >
-                                        PDF Report
-                                    </a>
-                                {% endif %}
-
-                                <a
-                                    href="{% url 'view_screenshots' report.execution_id %}"
-                                    target="_blank"
-                                    class="btn-link"
-                                >
-                                    Screenshots ({{ report.screenshot_count }})
-                                </a>
-
-                                {% if report.trace_available %}
-                                    <a
-                                        href="{% url 'view_trace' report.execution_id %}"
-                                        class="btn-link btn-link-subtle"
-                                    >
-                                        Trace
-                                    </a>
-                                {% else %}
-                                    <span class="action-muted">No Trace</span>
-                                {% endif %}
-
-                                {% if is_archive_tab %}
-                                    <form
-                                        method="POST"
-                                        action="{% url 'restore_archived_report' report.execution_id %}"
-                                    >
-                                        {% csrf_token %}
-                                        <button type="submit" class="btn-secondary">
-                                            Restore
-                                        </button>
-                                    </form>
-                                    <form
-                                        method="POST"
-                                        action="{% url 'delete_archived_report' report.execution_id %}"
-                                        onsubmit="return confirm('Permanently delete this archived test run and all its files? This cannot be undone.');"
-                                    >
-                                        {% csrf_token %}
-                                        <button type="submit" class="btn-danger">
-                                            Delete Forever
-                                        </button>
-                                    </form>
-                                {% else %}
-                                    <form
-                                        method="POST"
-                                        action="{% url 'delete_test_run' report.execution_id %}"
-                                        onsubmit="return confirm('Delete this test run and all reports, logs, screenshots, and traces? This cannot be undone.');"
-                                    >
-                                        {% csrf_token %}
-                                        <button type="submit" class="btn-danger" title="Delete test run">
-                                            Delete
-                                        </button>
-                                    </form>
-                                {% endif %}
-                            </div>
+            <!-- DJANGO MESSAGES -->
+            {% if messages %}
+                <div class="messages">
+                    {% for message in messages %}
+                        <div class="alert">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <circle cx="12" cy="12" r="10"/>
+                                <path d="M12 16v-4M12 8h.01"/>
+                            </svg>
+                            <span>{{ message }}</span>
                         </div>
                     {% endfor %}
                 </div>
+            {% endif %}
 
-                <!-- REPORT PAGINATION -->
-                {% if page_obj.paginator.num_pages > 1 %}
-                    <div class="pagination">
-                        {% if page_obj.has_previous %}
-                            <a href="?tab={{ active_tab }}&page={{ page_obj.previous_page_number }}">Previous</a>
-                        {% else %}
-                            <span class="disabled">Previous</span>
-                        {% endif %}
+            <!-- REFRESH REPORT MESSAGE -->
+            <div
+                id="refreshReportMessage"
+                class="refresh-report-message {% if execution_running %}visible{% endif %}"
+            >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="10"/>
+                    <path d="M12 8v4l3 2"/>
+                </svg>
+                <span>
+                    Test execution is in progress.
+                    Please refresh this page after execution finishes to view the latest report.
+                </span>
+            </div>
 
-                        {% for page_number in page_obj.paginator.page_range %}
-                            {% if page_obj.number == page_number %}
-                                <span class="current-page">{{ page_number }}</span>
-                            {% else %}
-                                <a href="?tab={{ active_tab }}&page={{ page_number }}">{{ page_number }}</a>
-                            {% endif %}
-                        {% endfor %}
+            <!-- EXECUTION LOCK MESSAGE -->
+            <div
+                id="executionLockMessage"
+                class="execution-lock-message {% if execution_running %}visible{% endif %}"
+            >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                </svg>
+                <span>
+                    Another test execution is currently running.
+                    Please wait until it finishes before starting a new suite.
+                </span>
+            </div>
 
-                        {% if page_obj.has_next %}
-                            <a href="?tab={{ active_tab }}&page={{ page_obj.next_page_number }}">Next</a>
-                        {% else %}
-                            <span class="disabled">Next</span>
-                        {% endif %}
+            <!-- TEST MODULES -->
+            <section class="section" id="modules">
+                <div class="section-header">
+                    <div>
+                        <h2>Test Modules</h2>
+                        <p>Select a module, choose an execution mode, and start your automated tests.</p>
+                    </div>
+                </div>
+
+                <div class="grid-4">
+
+                    <!-- LOGIN TESTING -->
+                    <div class="module-card neu-card">
+                        <div class="card-top">
+                            <div class="icon-box icon-indigo">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <rect x="3" y="11" width="18" height="11" rx="2"/>
+                                    <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                                </svg>
+                            </div>
+                            <h3>Login Testing</h3>
+                            <p>Execute valid, invalid, and edge-case login scenarios.</p>
+                        </div>
+
+                        <form
+                            method="POST"
+                            action="{% url 'run_login_tests' %}"
+                            class="suite-form"
+                            data-case-url="{% url 'test_cases' 'login' %}"
+                        >
+                            {% csrf_token %}
+                            <input type="hidden" name="browser" value="chrome">
+
+                            <div class="execution-options">
+                                <label>
+                                    <input type="radio" name="run_mode" value="all" checked>
+                                    <span>Run All Tests</span>
+                                </label>
+
+                                <label>
+                                    <input type="radio" name="run_mode" value="single">
+                                    <span>Run Particular Test Cases</span>
+                                </label>
+
+                                <div class="selected-cases-summary" hidden>
+                                    <span class="selected-cases-text">0 cases selected</span>
+                                    <button type="button" class="edit-cases-btn">Edit</button>
+                                </div>
+                            </div>
+
+                            <button
+                                type="submit"
+                                class="btn-primary run-test-button"
+                                {% if execution_running %}disabled{% endif %}
+                            >
+                                Run Login Tests
+                            </button>
+                        </form>
                     </div>
 
-                    <p class="pagination-info">
-                        Showing {{ page_obj.start_index }}–{{ page_obj.end_index }}
-                        of {{ total_reports }} reports
+                    <!-- SIGNUP TESTING -->
+                    <div class="module-card neu-card">
+                        <div class="card-top">
+                            <div class="icon-box icon-indigo">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+                                    <circle cx="9" cy="7" r="4"/>
+                                    <line x1="19" y1="8" x2="19" y2="14"/>
+                                    <line x1="22" y1="11" x2="16" y2="11"/>
+                                </svg>
+                            </div>
+                            <h3>Signup Testing</h3>
+                            <p>Individual and business signup with OTP verification.</p>
+                        </div>
+
+                        <form
+                            method="POST"
+                            action="{% url 'run_signup_tests' %}"
+                            class="suite-form"
+                            data-case-url="{% url 'test_cases' 'signup' %}"
+                        >
+                            {% csrf_token %}
+                            <input type="hidden" name="browser" value="chrome">
+
+                            <div class="execution-options">
+                                <label>
+                                    <input type="radio" name="run_mode" value="all" checked>
+                                    <span>Run All Tests</span>
+                                </label>
+
+                                <label>
+                                    <input type="radio" name="run_mode" value="single">
+                                    <span>Run Particular Test Cases</span>
+                                </label>
+
+                                <div class="selected-cases-summary" hidden>
+                                    <span class="selected-cases-text">0 cases selected</span>
+                                    <button type="button" class="edit-cases-btn">Edit</button>
+                                </div>
+                            </div>
+
+                            <button
+                                type="submit"
+                                class="btn-primary run-test-button"
+                                {% if execution_running %}disabled{% endif %}
+                            >
+                                Run Signup Tests
+                            </button>
+                        </form>
+                    </div>
+
+                    <!-- PASSWORD RESET TESTING -->
+                    <div class="module-card neu-card">
+                        <div class="card-top">
+                            <div class="icon-box icon-indigo">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+                                    <path d="M3 3v5h5"/>
+                                </svg>
+                            </div>
+                            <h3>Password Reset</h3>
+                            <p>Forgot password flow and email link verification.</p>
+                        </div>
+
+                        <form
+                            method="POST"
+                            action="{% url 'run_reset_password_tests' %}"
+                            class="suite-form"
+                            data-case-url="{% url 'test_cases' 'reset' %}"
+                        >
+                            {% csrf_token %}
+                            <input type="hidden" name="browser" value="chrome">
+
+                            <div class="execution-options">
+                                <label>
+                                    <input type="radio" name="run_mode" value="all" checked>
+                                    <span>Run All Tests</span>
+                                </label>
+
+                                <label>
+                                    <input type="radio" name="run_mode" value="single">
+                                    <span>Run Particular Test Cases</span>
+                                </label>
+
+                                <div class="selected-cases-summary" hidden>
+                                    <span class="selected-cases-text">0 cases selected</span>
+                                    <button type="button" class="edit-cases-btn">Edit</button>
+                                </div>
+                            </div>
+
+                            <button
+                                type="submit"
+                                class="btn-primary run-test-button"
+                                {% if execution_running %}disabled{% endif %}
+                            >
+                                Run Reset Tests
+                            </button>
+                        </form>
+                    </div>
+
+                    <!-- RUN ALL SUITES -->
+                    <div class="module-card neu-card card-featured">
+                        <div class="card-top">
+                            <div class="icon-box icon-purple">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <polygon points="5 3 19 12 5 21 5 3"/>
+                                </svg>
+                            </div>
+                            <h3>Run All Suites</h3>
+                            <p>Execute Login, Signup, and Reset Password suites together in one run.</p>
+                        </div>
+
+                        <form method="POST" action="{% url 'run_all_suites' %}" class="run-all-form">
+                            {% csrf_token %}
+                            <input type="hidden" name="browser" value="chrome">
+                            <button
+                                type="submit"
+                                class="btn-gradient run-test-button"
+                                {% if execution_running %}disabled{% endif %}
+                            >
+                                Run All Suites
+                            </button>
+                        </form>
+                    </div>
+
+                </div>
+            </section>
+
+            <!-- TEST DATA DOWNLOADS -->
+            <section class="section" id="downloads">
+                <div class="section-header">
+                    <div>
+                        <h2>Test Data Downloads</h2>
+                        <p>Fetch the latest CSV test cases directly from Google Sheets.</p>
+                    </div>
+                </div>
+
+                <div class="grid-4">
+                    <a href="{% url 'download_login_csv' %}" class="download-card neu-card">
+                        <div class="download-icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                <polyline points="7 10 12 15 17 10"/>
+                                <line x1="12" y1="15" x2="12" y2="3"/>
+                            </svg>
+                        </div>
+                        <div class="download-meta">
+                            <h3>Login CSV</h3>
+                            <p>Login test cases</p>
+                        </div>
+                    </a>
+
+                    <a href="{% url 'download_signup_csv' %}" class="download-card neu-card">
+                        <div class="download-icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                <polyline points="7 10 12 15 17 10"/>
+                                <line x1="12" y1="15" x2="12" y2="3"/>
+                            </svg>
+                        </div>
+                        <div class="download-meta">
+                            <h3>Signup CSVs</h3>
+                            <p>Individual &amp; Business</p>
+                        </div>
+                    </a>
+
+                    <a href="{% url 'download_reset_csv' %}" class="download-card neu-card">
+                        <div class="download-icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                <polyline points="7 10 12 15 17 10"/>
+                                <line x1="12" y1="15" x2="12" y2="3"/>
+                            </svg>
+                        </div>
+                        <div class="download-meta">
+                            <h3>Reset Password CSV</h3>
+                            <p>Password reset data</p>
+                        </div>
+                    </a>
+
+                    <a href="{% url 'download_all_csv' %}" class="download-card neu-card download-card-all">
+                        <div class="download-icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                <polyline points="7 10 12 15 17 10"/>
+                                <line x1="12" y1="15" x2="12" y2="3"/>
+                            </svg>
+                        </div>
+                        <div class="download-meta">
+                            <h3>All Test Data</h3>
+                            <p>Download all 4 CSVs</p>
+                        </div>
+                    </a>
+                </div>
+            </section>
+
+            <!-- TEST REPORTS -->
+            <section class="reports neu-panel" id="reports">
+                <nav class="report-tabs" aria-label="Report folders">
+                    <a
+                        href="?tab=active"
+                        class="{% if not is_archive_tab %}selected{% endif %}"
+                        {% if not is_archive_tab %}aria-current="page"{% endif %}
+                    >
+                        Active Reports
+                    </a>
+                    <a
+                        href="?tab=bin"
+                        class="{% if is_archive_tab %}selected{% endif %}"
+                        {% if is_archive_tab %}aria-current="page"{% endif %}
+                    >
+                        Archive / Bin
+                    </a>
+                </nav>
+
+                <div class="reports-header">
+                    <div>
+                        <h2>{% if is_archive_tab %}Archive / Bin{% else %}Active Reports{% endif %}</h2>
+                        <p class="timezone-label">
+                            Reports older than 30 days are archived based on file modified time.
+                            All execution timestamps are displayed in UTC.
+                        </p>
+                    </div>
+
+                    <span class="report-count">
+                        {{ filtered_total }} Run{% if filtered_total != 1 %}s{% endif %}
+                    </span>
+                </div>
+
+                <!-- STATUS FILTERS -->
+                <div class="status-filters" role="group" aria-label="Filter reports by status">
+                    <a
+                        href="?tab={{ active_tab }}&status=all#reports"
+                        class="filter-chip {% if status_filter == 'all' %}active{% endif %}"
+                    >
+                        All <span class="filter-count">{{ status_counts.all }}</span>
+                    </a>
+                    <a
+                        href="?tab={{ active_tab }}&status=completed#reports"
+                        class="filter-chip filter-completed {% if status_filter == 'completed' %}active{% endif %}"
+                    >
+                        Completed <span class="filter-count">{{ status_counts.completed }}</span>
+                    </a>
+                    <a
+                        href="?tab={{ active_tab }}&status=failed#reports"
+                        class="filter-chip filter-failed {% if status_filter == 'failed' %}active{% endif %}"
+                    >
+                        Failed <span class="filter-count">{{ status_counts.failed }}</span>
+                    </a>
+                    <a
+                        href="?tab={{ active_tab }}&status=stopped#reports"
+                        class="filter-chip filter-stopped {% if status_filter == 'stopped' %}active{% endif %}"
+                    >
+                        Stopped <span class="filter-count">{{ status_counts.stopped }}</span>
+                    </a>
+                </div>
+
+                {% if reports %}
+                    <div class="reports-list">
+                        {% for report in reports %}
+                            <div class="report-card
+                                {% if report.status == 'failed' %}border-failed
+                                {% elif report.status == 'completed' %}border-passed
+                                {% elif report.status == 'running' or report.status == 'stopping' %}border-running
+                                {% endif %}
+                            ">
+                                <div class="report-main">
+                                    <div class="report-title-row">
+                                        <h3>{{ report.suite_name }}</h3>
+
+                                        <span
+                                            class="execution-status"
+                                            id="status-{{ report.execution_id }}"
+                                            data-status-url="{% url 'execution_status' report.execution_id %}"
+                                            data-status="{{ report.status }}"
+                                        >
+                                            {% if report.status == "running" %}
+                                                <span class="pill pill-running">RUNNING</span>
+                                            {% elif report.status == "stopping" %}
+                                                <span class="pill pill-running">STOPPING</span>
+                                            {% elif report.status == "completed" %}
+                                                <span class="pill pill-passed">COMPLETED</span>
+                                            {% elif report.status == "failed" %}
+                                                <span class="pill pill-failed">FAILED</span>
+                                            {% elif report.status == "stopped" %}
+                                                <span class="pill pill-neutral">STOPPED</span>
+                                            {% else %}
+                                                <span class="pill pill-neutral">UNKNOWN</span>
+                                            {% endif %}
+                                        </span>
+                                    </div>
+
+                                    <div class="report-meta-row">
+                                        {% if report.browser %}
+                                            <span><strong>Browser:</strong> {{ report.browser }}</span>
+                                        {% endif %}
+
+                                        {% if report.started_at %}
+                                            <span><strong>Test executed at:</strong> {{ report.started_at }}</span>
+                                        {% endif %}
+
+                                        {% if report.generated_at %}
+                                            <span><strong>Report generated at:</strong> {{ report.generated_at }}</span>
+                                        {% endif %}
+
+                                        {% if report.summary.duration_seconds != None %}
+                                            <span><strong>Duration:</strong> {{ report.summary.duration_seconds }}s</span>
+                                        {% endif %}
+                                    </div>
+
+                                    {% if report.summary %}
+                                        <div class="summary-bar">
+                                            <span class="stat-pill {% if report.summary.verdict == 'PASSED' %}stat-passed{% else %}stat-failed{% endif %}">
+                                                {{ report.summary.verdict }}
+                                            </span>
+                                            <span class="stat-item text-pass">
+                                                <strong>{{ report.summary.passed }}</strong> passed
+                                            </span>
+                                            <span class="stat-item text-fail">
+                                                <strong>{{ report.summary.failed }}</strong> failed
+                                            </span>
+                                            <span class="stat-item text-skip">
+                                                <strong>{{ report.summary.skipped }}</strong> skipped
+                                            </span>
+                                        </div>
+                                    {% else %}
+                                        <p class="empty-state">
+                                            {% if report.status_message %}
+                                                {{ report.status_message }}
+                                            {% else %}
+                                                Test result summary will appear when execution finishes.
+                                            {% endif %}
+                                        </p>
+                                    {% endif %}
+                                </div>
+
+                                <!-- REPORT ACTIONS -->
+                                <div class="report-actions">
+                                    {% if not is_archive_tab and report.status == "running" %}
+                                        <form
+                                            method="POST"
+                                            action="{% url 'stop_execution' report.execution_id %}"
+                                        >
+                                            {% csrf_token %}
+                                            <button type="submit" class="btn-danger">
+                                                STOP RUNNING
+                                            </button>
+                                        </form>
+                                    {% endif %}
+
+                                    {% if report.html_available %}
+                                        <a
+                                            href="{% url 'view_html_report' report.execution_id %}"
+                                            target="_blank"
+                                            class="btn-link"
+                                        >
+                                            HTML Report
+                                        </a>
+                                    {% else %}
+                                        <span class="action-muted">No HTML</span>
+                                    {% endif %}
+
+                                    {% if report.pdf_available %}
+                                        <a
+                                            href="{% url 'view_pdf_report' report.execution_id %}"
+                                            target="_blank"
+                                            class="btn-link"
+                                        >
+                                            PDF Report
+                                        </a>
+                                    {% endif %}
+
+                                    <a
+                                        href="{% url 'view_screenshots' report.execution_id %}"
+                                        target="_blank"
+                                        class="btn-link"
+                                    >
+                                        Screenshots ({{ report.screenshot_count }})
+                                    </a>
+
+                                    {% if report.trace_available %}
+                                        <a
+                                            href="{% url 'view_trace' report.execution_id %}"
+                                            class="btn-link btn-link-subtle"
+                                        >
+                                            Trace
+                                        </a>
+                                    {% else %}
+                                        <span class="action-muted">No Trace</span>
+                                    {% endif %}
+
+                                    {% if not is_archive_tab and report.status in "completed,failed" %}
+                                        {% if report.html_available or report.pdf_available %}
+                                            <button
+                                                type="button"
+                                                class="btn-link btn-email-redirect"
+                                                data-draft-url="{% url 'open_mail_draft' report.execution_id %}"
+                                            >
+                                                Email Report
+                                            </button>
+                                        {% endif %}
+                                    {% endif %}
+
+                                    {% if is_archive_tab %}
+                                        <form
+                                            method="POST"
+                                            action="{% url 'restore_archived_report' report.execution_id %}"
+                                        >
+                                            {% csrf_token %}
+                                            <button type="submit" class="btn-secondary">
+                                                Restore
+                                            </button>
+                                        </form>
+                                        <form
+                                            method="POST"
+                                            action="{% url 'delete_archived_report' report.execution_id %}"
+                                            onsubmit="return confirm('Permanently delete this archived test run and all its files? This cannot be undone.');"
+                                        >
+                                            {% csrf_token %}
+                                            <button type="submit" class="btn-danger">
+                                                Delete Forever
+                                            </button>
+                                        </form>
+                                    {% else %}
+                                        <form
+                                            method="POST"
+                                            action="{% url 'delete_test_run' report.execution_id %}"
+                                            onsubmit="return confirm('Delete this test run and all reports, logs, screenshots, and traces? This cannot be undone.');"
+                                        >
+                                            {% csrf_token %}
+                                            <button type="submit" class="btn-danger" title="Delete test run">
+                                                Delete
+                                            </button>
+                                        </form>
+                                    {% endif %}
+                                </div>
+                            </div>
+                        {% endfor %}
+                    </div>
+
+                    <!-- REPORT PAGINATION -->
+                    {% if page_obj.paginator.num_pages > 1 %}
+                        <div class="pagination">
+                            {% if page_obj.has_previous %}
+                                <a href="?tab={{ active_tab }}&status={{ status_filter }}&page={{ page_obj.previous_page_number }}#reports">Previous</a>
+                            {% else %}
+                                <span class="disabled">Previous</span>
+                            {% endif %}
+
+                            {% for page_number in page_obj.paginator.page_range %}
+                                {% if page_obj.number == page_number %}
+                                    <span class="current-page">{{ page_number }}</span>
+                                {% else %}
+                                    <a href="?tab={{ active_tab }}&status={{ status_filter }}&page={{ page_number }}#reports">{{ page_number }}</a>
+                                {% endif %}
+                            {% endfor %}
+
+                            {% if page_obj.has_next %}
+                                <a href="?tab={{ active_tab }}&status={{ status_filter }}&page={{ page_obj.next_page_number }}#reports">Next</a>
+                            {% else %}
+                                <span class="disabled">Next</span>
+                            {% endif %}
+                        </div>
+
+                        <p class="pagination-info">
+                            Showing {{ page_obj.start_index }}–{{ page_obj.end_index }}
+                            of {{ filtered_total }} reports
+                        </p>
+                    {% endif %}
+
+                {% else %}
+                    <p class="empty-state">
+                        {% if status_filter != "all" %}
+                            No <strong>{{ status_filter }}</strong> reports found in this tab.
+                        {% else %}
+                            No reports generated yet.
+                            Run a test module above to see results here.
+                        {% endif %}
                     </p>
                 {% endif %}
+            </section>
 
-            {% else %}
-                <p class="empty-state">
-                    No reports generated yet.
-                    Run a test module above to see results here.
-                </p>
-            {% endif %}
-        </section>
-
-    </main>
-
+        </main>
+    </div>
 </div>
 
 <!-- TEST CASE SELECTION MODAL -->
@@ -1039,6 +1149,33 @@
             await poll();
         });
     }
+
+    document.querySelectorAll(".btn-email-redirect").forEach((button) => {
+        button.addEventListener("click", async () => {
+            const originalText = button.textContent;
+            button.disabled = true;
+            button.textContent = "Opening Mail...";
+
+            try {
+                const response = await fetch(button.dataset.draftUrl, {
+                    method: "POST",
+                    credentials: "same-origin",
+                    headers: {
+                        "X-CSRFToken": getCookie("csrftoken"),
+                    },
+                });
+                const data = await response.json();
+                if (!response.ok) {
+                    throw new Error(data.error || "Could not open Mail draft.");
+                }
+            } catch (error) {
+                alert(error.message);
+            } finally {
+                button.disabled = false;
+                button.textContent = originalText;
+            }
+        });
+    });
 
     document.addEventListener("DOMContentLoaded", () => {
         updateExecutionLock();

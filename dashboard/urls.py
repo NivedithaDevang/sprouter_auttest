@@ -1,13 +1,8 @@
-
 from django.urls import path
 from . import views
 
 
 urlpatterns = [
-
-    # ==================================================
-    # DASHBOARD
-    # ==================================================
 
     path(
         "",
@@ -15,21 +10,11 @@ urlpatterns = [
         name="dashboard"
     ),
 
-
-    # ==================================================
-    # DYNAMIC TEST CASE API
-    # ==================================================
-
     path(
         "test-cases/<str:suite>/",
         views.test_cases,
         name="test_cases"
     ),
-
-
-    # ==================================================
-    # RUN INDIVIDUAL TEST MODULES
-    # ==================================================
 
     path(
         "run-login-tests/",
@@ -49,21 +34,11 @@ urlpatterns = [
         name="run_reset_password_tests"
     ),
 
-
-    # ==================================================
-    # RUN ALL TEST SUITES
-    # ==================================================
-
     path(
         "run-all-suites/",
         views.run_all_suites,
         name="run_all_suites"
     ),
-
-
-    # ==================================================
-    # EXECUTION STATUS
-    # ==================================================
 
     path(
         "execution-status/<str:execution_id>/",
@@ -89,11 +64,6 @@ urlpatterns = [
         name="stop_execution"
     ),
 
-
-    # ==================================================
-    # TEST REPORTS
-    # ==================================================
-
     path(
         "reports/<str:execution_id>/",
         views.view_html_report,
@@ -112,11 +82,6 @@ urlpatterns = [
         name="view_trace"
     ),
 
-
-    # ==================================================
-    # SCREENSHOTS
-    # ==================================================
-
     path(
         "reports/<str:execution_id>/screenshots/",
         views.view_screenshots,
@@ -129,31 +94,23 @@ urlpatterns = [
         name="view_screenshot"
     ),
 
-
-    # ==================================================
-    # DELETE TEST EXECUTION
-    # ==================================================
-
     path(
         "reports/<str:execution_id>/delete/",
         views.delete_test_run,
         name="delete_test_run"
     ),
+
     path(
         "archive/<str:execution_id>/restore/",
         views.restore_archived_report,
         name="restore_archived_report"
     ),
+
     path(
         "archive/<str:execution_id>/delete/",
         views.delete_archived_report,
         name="delete_archived_report"
     ),
-
-
-    # ==================================================
-    # CSV DOWNLOADS
-    # ==================================================
 
     path(
         "download-csv/login/",
@@ -177,6 +134,18 @@ urlpatterns = [
         "download-csv/all/",
         views.download_all_csv,
         name="download_all_csv"
+    ),
+
+    path(
+        "reports/<str:execution_id>/bundle/",
+        views.download_report_bundle,
+        name="download_report_bundle",
+    ),
+
+    path(
+        "reports/<str:execution_id>/open-mail-draft/",
+        views.open_mail_draft,
+        name="open_mail_draft",
     ),
 
 ]
