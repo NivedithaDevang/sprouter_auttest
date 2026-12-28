@@ -77,12 +77,6 @@ urlpatterns = [
     ),
 
     path(
-        "reports/<str:execution_id>/trace/",
-        views.view_trace,
-        name="view_trace"
-    ),
-
-    path(
         "reports/<str:execution_id>/screenshots/",
         views.view_screenshots,
         name="view_screenshots"
@@ -135,5 +129,16 @@ urlpatterns = [
         views.download_all_csv,
         name="download_all_csv"
     ),
+    
+    path(
+    "reports/<str:execution_id>/rerun/",
+    views.rerun_test_run,
+    name="rerun_test_run",
+),
+    
+    path(
+        "reports/<str:execution_id>/email/", 
+        views.email_report, 
+        name="email_report"),
 
 ]

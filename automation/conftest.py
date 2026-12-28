@@ -308,35 +308,6 @@ def browser_context_args(browser_context_args):
         "no_viewport": True,
     }
 
-
-@pytest.fixture(scope="session")
-def context(browser, browser_context_args, request):
-    ctx = browser.new_context(**browser_context_args)
-
-    ctx.tracing.start(
-        screenshots=True,
-        snapshots=True,
-        sources=True,
-    )
-
-    yield ctx
-
-    trace_path = request.config.trace_dir / "combined_trace.zip"
-    ctx.tracing.stop(path=str(trace_path))
-    ctx.close()
-
-@pytest.fixture
-def page(context):
-    context.clear_cookies()
-
-    p = context.new_page()
-    p.set_default_timeout(DEFAULT_TIMEOUT_MS)
-
-    yield p
-
-    p.close()
-
-
 def _save_screenshot(page, screenshot_dir, name):
     safe_name = re.sub(
         r"[^a-zA-Z0-9_-]",
@@ -489,8 +460,6 @@ def pytest_configure(config):
         "pdf",
         "screenshots",
         "logs",
-        "traces",
-        "videos",
     ):
         (report_dir / folder).mkdir(
             parents=True,
@@ -498,8 +467,6 @@ def pytest_configure(config):
         )
 
     config.screenshot_dir = report_dir / "screenshots"
-    config.trace_dir = report_dir / "traces"
-    config.video_dir = report_dir / "videos"
     config.pdf_path = report_dir / "pdf" / "report.pdf"
 
     config.option.htmlpath = str(html_report)

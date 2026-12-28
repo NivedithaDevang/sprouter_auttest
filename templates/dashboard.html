@@ -14,7 +14,7 @@
         rel="stylesheet"
     >
 
-    <link rel="stylesheet" href="{% static 'css/dashboard.css' %}?v=14">
+    <link rel="stylesheet" href="{% static 'css/dashboard.css' %}?v=18">
 </head>
 
 <body>
@@ -621,6 +621,18 @@
                                         </a>
                                     {% endif %}
 
+                                    {% if report.pdf_available and report.summary.verdict == "PASSED" or report.pdf_available and report.summary.verdict == "FAILED" %}
+                                        <form
+                                            method="POST"
+                                            action="{% url 'email_report' report.execution_id %}"
+                                        >
+                                            {% csrf_token %}
+                                            <button type="submit" class="btn-secondary">
+                                                Email
+                                            </button>
+                                        </form>
+                                    {% endif %}
+
                                     <a
                                         href="{% url 'view_screenshots' report.execution_id %}"
                                         target="_blank"
@@ -628,17 +640,6 @@
                                     >
                                         Screenshots ({{ report.screenshot_count }})
                                     </a>
-
-                                    {% if report.trace_available %}
-                                        <a
-                                            href="{% url 'view_trace' report.execution_id %}"
-                                            class="btn-link btn-link-subtle"
-                                        >
-                                            Trace
-                                        </a>
-                                    {% else %}
-                                        <span class="action-muted">No Trace</span>
-                                    {% endif %}
 
                                     {% if is_archive_tab %}
                                         <form
@@ -653,7 +654,10 @@
                                         <form
                                             method="POST"
                                             action="{% url 'delete_archived_report' report.execution_id %}"
-                                            onsubmit="return confirm('Permanently delete this archived test run and all its files? This cannot be undone.');"
+                                            class="confirm-action-form"
+                                            data-confirm-title="Delete Forever?"
+                                            data-confirm-message="Permanently delete this archived test run and all its files? This action cannot be undone."
+                                            data-confirm-button="Delete Forever"
                                         >
                                             {% csrf_token %}
                                             <button type="submit" class="btn-danger">
@@ -661,10 +665,30 @@
                                             </button>
                                         </form>
                                     {% else %}
+                                        {% if report.has_run_config and report.status == "failed" %}
+                                            <form
+                                                method="POST"
+                                                action="{% url 'rerun_test_run' report.execution_id %}"
+                                            >
+                                                {% csrf_token %}
+                                                <button
+                                                    type="submit"
+                                                    class="btn-secondary run-test-button"
+                                                    {% if execution_running %}disabled{% endif %}
+                                                    title="Re-run this exact test case and browser"
+                                                >
+                                                    Re-run
+                                                </button>
+                                            </form>
+                                        {% endif %}
+
                                         <form
                                             method="POST"
                                             action="{% url 'delete_test_run' report.execution_id %}"
-                                            onsubmit="return confirm('Move this test run to Archive / Bin? It will be permanently deleted 30 days after execution time.');"
+                                            class="confirm-action-form"
+                                            data-confirm-title="Move to Archive / Bin?"
+                                            data-confirm-message="This test run will be moved to Archive / Bin and permanently deleted 30 days after execution time."
+                                            data-confirm-button="Move to Bin"
                                         >
                                             {% csrf_token %}
                                             <button type="submit" class="btn-danger" title="Move to Archive / Bin">
@@ -771,7 +795,101 @@
     </div>
 </div>
 
+<!-- CONFIRMATION / NOTICE MODAL -->
+<div id="confirmModal" class="modal-overlay" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+    <div class="modal-card confirm-modal-card">
+        <div class="modal-header">
+            <h3 id="confirmModalTitle">Confirm Action</h3>
+            <button type="button" id="closeConfirmModal" class="modal-close" aria-label="Close">&times;</button>
+        </div>
+        <p id="confirmModalMessage" class="modal-subtitle confirm-modal-message"></p>
+        <div class="modal-footer">
+            <button type="button" id="cancelConfirmModal" class="btn-secondary">Cancel</button>
+            <button type="button" id="acceptConfirmModal" class="btn-danger">Confirm</button>
+        </div>
+    </div>
+</div>
+
 <script>
+    // --- CUSTOM CONFIRM / NOTICE MODAL ---
+    const confirmModal = document.getElementById("confirmModal");
+    const confirmModalTitle = document.getElementById("confirmModalTitle");
+    const confirmModalMessage = document.getElementById("confirmModalMessage");
+    const closeConfirmModal = document.getElementById("closeConfirmModal");
+    const cancelConfirmModal = document.getElementById("cancelConfirmModal");
+    const acceptConfirmModal = document.getElementById("acceptConfirmModal");
+
+    let pendingConfirmForm = null;
+    let onConfirmDismiss = null;
+
+    function openConfirmModal(form) {
+        pendingConfirmForm = form;
+        onConfirmDismiss = null;
+        confirmModalTitle.textContent = form.dataset.confirmTitle || "Confirm Action";
+        confirmModalMessage.textContent = form.dataset.confirmMessage || "Are you sure you want to continue?";
+        acceptConfirmModal.textContent = form.dataset.confirmButton || "Confirm";
+        acceptConfirmModal.className = "btn-danger";
+        cancelConfirmModal.hidden = false;
+        confirmModal.classList.add("visible");
+        confirmModal.setAttribute("aria-hidden", "false");
+    }
+
+    function openNoticeModal(title, message, onClose) {
+        pendingConfirmForm = null;
+        onConfirmDismiss = onClose || null;
+        confirmModalTitle.textContent = title;
+        confirmModalMessage.textContent = message;
+        acceptConfirmModal.textContent = "OK";
+        acceptConfirmModal.className = "btn-primary";
+        cancelConfirmModal.hidden = true;
+        confirmModal.classList.add("visible");
+        confirmModal.setAttribute("aria-hidden", "false");
+    }
+
+    function hideConfirmModal() {
+        confirmModal.classList.remove("visible");
+        confirmModal.setAttribute("aria-hidden", "true");
+        pendingConfirmForm = null;
+        const callback = onConfirmDismiss;
+        onConfirmDismiss = null;
+        if (callback) callback();
+    }
+
+    document.querySelectorAll(".confirm-action-form").forEach((form) => {
+        form.addEventListener("submit", (event) => {
+            if (form.dataset.confirmed === "true") {
+                return;
+            }
+            event.preventDefault();
+            openConfirmModal(form);
+        });
+    });
+
+    acceptConfirmModal.addEventListener("click", () => {
+        if (pendingConfirmForm) {
+            const formToSubmit = pendingConfirmForm;
+            formToSubmit.dataset.confirmed = "true";
+            confirmModal.classList.remove("visible");
+            confirmModal.setAttribute("aria-hidden", "true");
+            pendingConfirmForm = null;
+            formToSubmit.submit();
+            return;
+        }
+        hideConfirmModal();
+    });
+
+    closeConfirmModal.addEventListener("click", hideConfirmModal);
+    cancelConfirmModal.addEventListener("click", hideConfirmModal);
+    confirmModal.addEventListener("click", (event) => {
+        if (event.target === confirmModal) hideConfirmModal();
+    });
+    document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && confirmModal.classList.contains("visible")) {
+            hideConfirmModal();
+        }
+    });
+
+    // --- TEST CASE SELECTION MODAL ---
     const testCaseModal = document.getElementById("testCaseModal");
     const testCaseModalTitle = document.getElementById("testCaseModalTitle");
     const modalCaseList = document.getElementById("modalCaseList");
@@ -940,13 +1058,17 @@
                 const selectedIds = suiteSelected.get(form) || [];
                 if (selectedIds.length === 0) {
                     event.preventDefault();
-                    alert("Please select at least one test case.");
-                    openTestCaseModal(form);
+                    openNoticeModal(
+                        "No Test Cases Selected",
+                        "Please select at least one test case before running.",
+                        () => openTestCaseModal(form)
+                    );
                 }
             }
         });
     });
 
+    // --- BROWSER SELECTION MODAL ---
     const browserModal = document.getElementById("browserModal");
     const closeBrowserModal = document.getElementById("closeBrowserModal");
     let pendingForm = null;
@@ -1003,6 +1125,7 @@
         if (event.target === browserModal) hideBrowserModal();
     });
 
+    // --- EXECUTION LOCK & STATUS POLLING ---
     const lockStatusUrl = "{% url 'execution_lock_status' %}";
     const executionStopForm = document.getElementById("executionStopForm");
     let activeHeartbeatUrl = null;

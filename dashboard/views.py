@@ -1,4 +1,5 @@
 import atexit
+import csv
 import fcntl
 import io
 import json
@@ -26,7 +27,7 @@ from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import render, redirect
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
-
+from automation.testdata.csvreader import read_csv_data
 from automation.config import settings as automation_settings
 
 
@@ -510,18 +511,6 @@ def _build_report_entry(execution_id, report_dir, archived=False):
             )
 
     screenshots_dir = report_dir / "screenshots"
-    videos_dir = report_dir / "videos"
-    traces_dir = report_dir / "traces"
-    trace_file = traces_dir / "combined_trace.zip"
-    video_files = (
-        sorted(
-            path
-            for path in videos_dir.glob("*.webm")
-            if path.is_file() and not path.is_symlink()
-        )
-        if videos_dir.is_dir() and not videos_dir.is_symlink()
-        else []
-    )
     screenshot_paths = (
         sorted(screenshots_dir.glob("*.png"))
         if screenshots_dir.is_dir() and not screenshots_dir.is_symlink()
@@ -534,6 +523,8 @@ def _build_report_entry(execution_id, report_dir, archived=False):
         expires_at = executed_at + timedelta(days=REPORT_RETENTION_DAYS)
         remaining_seconds = (expires_at - datetime.now(timezone.utc)).total_seconds()
         days_left = max(0, int(remaining_seconds // 86400))
+
+    run_config_path = report_dir / "run_config.json"
 
     return {
         "execution_id": execution_id,
@@ -552,10 +543,8 @@ def _build_report_entry(execution_id, report_dir, archived=False):
             path.is_file() and not path.is_symlink()
             for path in screenshot_paths
         ),
-        "trace_available": bool(video_files) or (
-            trace_file.is_file()
-            and not traces_dir.is_symlink()
-            and not trace_file.is_symlink()
+        "has_run_config": (
+            run_config_path.is_file() and not run_config_path.is_symlink()
         ),
         "archived": archived,
         "days_left": days_left,
@@ -623,6 +612,32 @@ def dashboard(request):
         "active_execution_id": active_execution_id,
     })
 
+def _get_case_descriptions(suite_key):
+    url_map = {
+        "login": [("", automation_settings.LOGIN_CSV_URL)],
+        "signup": [
+            ("individual", automation_settings.INDIVIDUAL_CSV_URL),
+            ("business", automation_settings.BUSINESS_CSV_URL),
+        ],
+        "reset": [("", automation_settings.RESET_PASSWORD_CSV_URL)],
+    }
+    descriptions = {}
+    for prefix, csv_url in url_map.get(suite_key, []):
+        try:
+            for row in read_csv_data(csv_url):
+                raw_id = row.get("TEST CASE", "").upper()
+                desc = row.get("DESCRIPTION", "")
+                if not raw_id or not desc:
+                    continue
+
+                tc_match = re.search(r"TC[\s_-]*0*(\d+)", raw_id)
+                case_id = f"TC{int(tc_match.group(1)):02d}" if tc_match else raw_id
+
+                key = f"{prefix}:{case_id}" if prefix else case_id
+                descriptions[key] = desc
+        except Exception as e:
+            print(f"[{suite_key}:{prefix or 'default'}] CSV FETCH FAILED:", e)
+    return descriptions
 
 def _get_test_cases(suite_key, browser_key=DEFAULT_BROWSER_KEY):
     suite = TEST_SUITES.get(suite_key)
@@ -689,6 +704,7 @@ def _get_test_cases(suite_key, browser_key=DEFAULT_BROWSER_KEY):
             "could be identified. Check the pytest collection output."
         )
 
+    descriptions = _get_case_descriptions(suite_key)
     test_cases = []
 
     for node_id in node_ids:
@@ -696,18 +712,20 @@ def _get_test_cases(suite_key, browser_key=DEFAULT_BROWSER_KEY):
         tc_match = re.search(r"TC\d+", test_name, re.IGNORECASE)
 
         if tc_match:
-            case_number = tc_match.group(0).upper()
-            if "individual" in test_name.lower():
-                label = f"Individual - {case_number}"
-            elif "business" in test_name.lower():
-                label = f"Business - {case_number}"
-            else:
-                label = case_number
-        else:
-            readable_name = re.sub(r"\[[^\]]*\]", "", test_name)
-            readable_name = readable_name.replace("_", " ").strip()
-            label = readable_name.title()
+            raw_num = tc_match.group(0).upper()
+            digits = re.search(r"\d+", raw_num)
+            case_key = f"TC{int(digits.group()):02d}" if digits else raw_num
 
+            if "individual" in test_name.lower():
+                desc = descriptions.get(f"individual:{case_key}", "")
+                label = f"Individual - {raw_num} — {desc}" if desc else f"Individual - {raw_num}"
+            elif "business" in test_name.lower():
+                desc = descriptions.get(f"business:{case_key}", "")
+                label = f"Business - {raw_num} — {desc}" if desc else f"Business - {raw_num}"
+            else:
+                desc = descriptions.get(case_key, "")
+                label = f"{raw_num} — {desc}" if desc else raw_num
+                
         test_cases.append({
             "nodeid": node_id,
             "label": label,
@@ -977,6 +995,15 @@ def _start_test_execution(
             encoding="utf-8"
         )
 
+        (report_dir / "run_config.json").write_text(
+            json.dumps({
+                "suite_name": suite_name,
+                "browser_name": browser_name,
+                "command": command,
+            }),
+            encoding="utf-8",
+        )
+
         _write_execution_status(
             report_dir,
             "running",
@@ -1202,6 +1229,56 @@ def run_all_suites(request):
     return redirect("dashboard")
 
 
+@require_POST
+def rerun_test_run(request, execution_id):
+    old_report_dir = _get_execution_directory(execution_id, allow_archive=False)
+    config_path = old_report_dir / "run_config.json"
+
+    if not config_path.is_file() or config_path.is_symlink():
+        messages.error(request, "Re-run configuration is not available for this report.")
+        return redirect("dashboard")
+
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        messages.error(request, "Could not read the saved test configuration.")
+        return redirect("dashboard")
+
+    lock_file = _acquire_execution_lock()
+    if lock_file is None:
+        messages.error(
+            request,
+            "Another test execution is already running. Please wait.",
+        )
+        return redirect("dashboard")
+
+    try:
+        new_report_paths = create_report_directory()
+        new_command = [
+            f"--html={new_report_paths['html_report']}"
+            if arg.startswith("--html=")
+            else arg
+            for arg in config["command"]
+        ]
+
+        _start_test_execution(
+            request,
+            new_report_paths,
+            new_command,
+            config["suite_name"],
+            lock_file,
+            browser_name=config.get("browser_name", BROWSER_NAME),
+        )
+    except Exception as error:
+        _release_execution_lock(lock_file)
+        messages.error(
+            request,
+            f"Could not re-run {config.get('suite_name', 'tests')}: {error}",
+        )
+
+    return redirect("dashboard")
+
+
 @require_GET
 def execution_lock_status(request):
     active_execution_id = _get_active_execution_id()
@@ -1356,50 +1433,6 @@ def view_pdf_report(request, execution_id):
 
     return FileResponse(open(report_path, "rb"), content_type="application/pdf")
 
-
-def view_trace(request, execution_id):
-    report_dir = _get_execution_directory(execution_id, allow_archive=True)
-
-    # 1. Prefer recorded .webm video if available
-    videos_dir = report_dir / "videos"
-    if videos_dir.is_dir() and not videos_dir.is_symlink():
-        video_files = sorted(
-            path
-            for path in videos_dir.glob("*.webm")
-            if path.is_file() and not path.is_symlink()
-        )
-        if video_files:
-            video_path = video_files[0].resolve()
-            if video_path.parent == videos_dir.resolve():
-                return FileResponse(
-                    open(video_path, "rb"),
-                    as_attachment=True,
-                    filename=f"{execution_id}_recording.webm",
-                    content_type="video/webm",
-                )
-
-    # 2. Fall back to Playwright combined_trace.zip
-    traces_dir = report_dir / "traces"
-    trace_path = traces_dir / "combined_trace.zip"
-    if (
-        traces_dir.is_symlink()
-        or trace_path.is_symlink()
-        or not trace_path.is_file()
-    ):
-        raise Http404("Playwright trace not found")
-
-    trace_path = trace_path.resolve()
-    if trace_path.parent != traces_dir.resolve() or not trace_path.is_file():
-        raise Http404("Playwright trace not found")
-
-    return FileResponse(
-        open(trace_path, "rb"),
-        as_attachment=True,
-        filename=f"{execution_id}_trace.zip",
-        content_type="application/zip",
-    )
-
-
 def view_screenshots(request, execution_id):
     report_dir = _get_execution_directory(execution_id, allow_archive=True)
     screenshots_dir = report_dir / "screenshots"
@@ -1549,3 +1582,65 @@ def delete_archived_report(request, execution_id):
 
     messages.success(request, f"Report run {execution_id} was permanently deleted.")
     return redirect(f"{reverse('dashboard')}?tab=bin")
+
+MAIL_SCRIPT = '''
+on run argv
+    set emailSubject to item 1 of argv
+    set emailBody to item 2 of argv
+    set pdfPath to POSIX file (item 3 of argv)
+
+    tell application "Mail"
+        set newMessage to make new outgoing message with properties {subject:emailSubject, content:emailBody & return & return, visible:true}
+        tell newMessage
+            make new attachment with properties {file name:pdfPath} at after the last paragraph
+        end tell
+        activate
+    end tell
+end run
+'''
+
+@require_POST
+def email_report(request, execution_id):
+    report_dir = _get_execution_directory(execution_id, allow_archive=True)
+    pdf_path = report_dir / "pdf" / "report.pdf"
+    report = _build_report_entry(execution_id, report_dir)
+    summary = report["summary"]
+
+    verdict = summary.get("verdict")
+    if verdict not in {"PASSED", "FAILED"}:
+        messages.error(request, "Only completed (passed or failed) test runs can be emailed.")
+        return redirect("dashboard")
+
+    if not pdf_path.is_file() or pdf_path.is_symlink():
+        messages.error(request, "PDF report not found.")
+        return redirect("dashboard")
+
+    subject = f"Test Report: {report['suite_name']} - {verdict}"
+    body = (
+        "Hi,\n\n"
+        "Please find attached the automation test report (PDF).\n\n"
+        f"Suite: {report['suite_name']}\n"
+        f"Result: {verdict}\n"
+        f"Total: {summary.get('total', 0)}\n"
+        f"Passed: {summary.get('passed', 0)}\n"
+        f"Failed: {summary.get('failed', 0)}\n"
+        f"Skipped: {summary.get('skipped', 0)}\n"
+        f"Browser: {report['browser']}\n"
+        f"Executed at: {report['started_at']}\n"
+        f"Duration: {summary.get('duration_seconds', 0)} seconds\n\n"
+        "Regards"
+    )
+
+    try:
+        subprocess.run(
+            ["osascript", "-e", MAIL_SCRIPT, subject, body, str(pdf_path)],
+            check=True, capture_output=True, text=True, timeout=30,
+        )
+    except subprocess.CalledProcessError as error:
+        logging.error("Mail script failed: %s", error.stderr)
+        messages.error(request, "Could not open the Mail app.")
+    except (OSError, subprocess.TimeoutExpired):
+        logging.exception("Could not open Mail for %s", execution_id)
+        messages.error(request, "Could not open the Mail app.")
+
+    return redirect("dashboard")
