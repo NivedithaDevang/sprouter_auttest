@@ -35,6 +35,13 @@ def new_mailosaur_email(prefix="test"):
 
     return f"{prefix}_{tag}@{MAILOSAUR_SERVER_ID}.mailosaur.net"
 
+EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+EMAIL_HOST = "smtp.sendgrid.net"
+EMAIL_HOST_USER = "apikey"
+EMAIL_HOST_PASSWORD = os.getenv("SENDGRID_API_KEY")
+EMAIL_PORT = 587
+EMAIL_USE_TLS = True
+DEFAULT_FROM_EMAIL = os.getenv("SENDGRID_FROM_EMAIL")
 
 SIGNUP_URL = _required("SIGNUP_URL")
 LOGIN_URL = _required("LOGIN_URL")

@@ -12,8 +12,8 @@ from django.test import SimpleTestCase
 from django.urls import reverse
 
 from automation import conftest as automation_conftest
-from dashboard import views as dashboard_views
-from dashboard.views import _get_browser_config, _get_test_cases
+from qa import views as dashboard_views
+from qa.views import _get_browser_config, _get_test_cases
 
 
 class DeleteTestRunTests(SimpleTestCase):

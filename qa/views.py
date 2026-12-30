@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.contrib import messages
 from django.core.paginator import Paginator
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
@@ -155,9 +156,7 @@ def _process_matches_report(process_id, report_dir):
         logging.exception("Could not verify process for report %s", report_dir.name)
         return False
 
-    expected_report = str(
-        (report_dir / "html" / "report.html").resolve()
-    )
+    expected_report = str((report_dir / "html" / "report.html").resolve())
     return (
         result.returncode == 0
         and "-m pytest" in result.stdout
@@ -173,10 +172,7 @@ def _find_process_for_report(report_dir):
                 status_path.read_text(encoding="utf-8")
             ).get("process_id")
         except (OSError, ValueError):
-            logging.exception(
-                "Could not read process id for report %s",
-                report_dir.name,
-            )
+            logging.exception("Could not read process id for report %s", report_dir.name)
             process_id = None
 
         if (
@@ -195,10 +191,7 @@ def _find_process_for_report(report_dir):
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
-        logging.exception(
-            "Could not search for pytest process for report %s",
-            report_dir.name,
-        )
+        logging.exception("Could not search for pytest process for report %s", report_dir.name)
         return None
 
     if result.returncode != 0:
@@ -209,9 +202,7 @@ def _find_process_for_report(report_dir):
         )
         return None
 
-    expected_report = str(
-        (report_dir / "html" / "report.html").resolve()
-    )
+    expected_report = str((report_dir / "html" / "report.html").resolve())
     for line in result.stdout.splitlines():
         match = re.match(r"\s*(\d+)\s+(\d+)\s+(.*)", line)
         if not match:
@@ -249,10 +240,7 @@ def _get_active_execution_id():
         try:
             status = json.loads(status_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            logging.exception(
-                "Could not read status for report run %s",
-                report_dir.name,
-            )
+            logging.exception("Could not read status for report run %s", report_dir.name)
             continue
         if status.get("status") not in {"running", "stopping"}:
             continue
@@ -264,12 +252,14 @@ def _get_active_execution_id():
 def _parse_execution_datetime(execution_id):
     try:
         if execution_id.endswith("Z"):
-            return datetime.strptime(
-                execution_id, "%Y%m%d_%H%M%S_%fZ"
-            ).replace(tzinfo=timezone.utc)
-        return datetime.strptime(
-            execution_id[:15], "%Y%m%d_%H%M%S"
-        ).replace(tzinfo=INDIA_TIMEZONE).astimezone(timezone.utc)
+            return datetime.strptime(execution_id, "%Y%m%d_%H%M%S_%fZ").replace(
+                tzinfo=timezone.utc
+            )
+        return (
+            datetime.strptime(execution_id[:15], "%Y%m%d_%H%M%S")
+            .replace(tzinfo=INDIA_TIMEZONE)
+            .astimezone(timezone.utc)
+        )
     except ValueError:
         return None
 
@@ -296,13 +286,8 @@ def _format_execution_time(execution_id):
 
 
 def _fetch_google_sheet_csv(csv_url):
-    request = Request(
-        csv_url,
-        headers={"User-Agent": "Mozilla/5.0"}
-    )
-
+    request = Request(csv_url, headers={"User-Agent": "Mozilla/5.0"})
     ssl_context = ssl.create_default_context(cafile=certifi.where())
-
     with urlopen(request, timeout=30, context=ssl_context) as response:
         return response.read()
 
@@ -310,10 +295,7 @@ def _fetch_google_sheet_csv(csv_url):
 def _download_csv_response(csv_url, filename):
     try:
         csv_content = _fetch_google_sheet_csv(csv_url)
-        response = HttpResponse(
-            csv_content,
-            content_type="text/csv; charset=utf-8"
-        )
+        response = HttpResponse(csv_content, content_type="text/csv; charset=utf-8")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
         return response
     except Exception:
@@ -321,29 +303,22 @@ def _download_csv_response(csv_url, filename):
             "Could not download CSV from Google Sheets. "
             "Please check the published CSV URL and try again.",
             status=502,
-            content_type="text/plain"
+            content_type="text/plain",
         )
 
 
 def _download_csv_zip(csv_files, zip_filename):
     try:
         zip_buffer = io.BytesIO()
-
         with zipfile.ZipFile(
-            zip_buffer,
-            mode="w",
-            compression=zipfile.ZIP_DEFLATED
+            zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED
         ) as zip_file:
             for filename, csv_url in csv_files:
                 csv_content = _fetch_google_sheet_csv(csv_url)
                 zip_file.writestr(filename, csv_content)
 
         zip_buffer.seek(0)
-
-        response = HttpResponse(
-            zip_buffer.getvalue(),
-            content_type="application/zip"
-        )
+        response = HttpResponse(zip_buffer.getvalue(), content_type="application/zip")
         response["Content-Disposition"] = f'attachment; filename="{zip_filename}"'
         return response
     except Exception:
@@ -351,7 +326,7 @@ def _download_csv_zip(csv_files, zip_filename):
             "Could not download CSV files from Google Sheets. "
             "Please check the published CSV URLs and try again.",
             status=502,
-            content_type="text/plain"
+            content_type="text/plain",
         )
 
 
@@ -373,7 +348,7 @@ def download_signup_csv(request):
 def download_reset_csv(request):
     return _download_csv_response(
         automation_settings.RESET_PASSWORD_CSV_URL,
-        "reset_password.csv"
+        "reset_password.csv",
     )
 
 
@@ -386,6 +361,32 @@ def download_all_csv(request):
         ("reset_password.csv", automation_settings.RESET_PASSWORD_CSV_URL),
     ]
     return _download_csv_zip(csv_files, "sprouter_all_test_data.zip")
+
+
+# --- SAMPLE CSV DOWNLOADS (for user upload feature) ---
+@require_GET
+def download_login_sample_csv(request):
+    return _download_csv_response(
+        settings.LOGIN_SAMPLE_CSV,
+        "login_sample.csv",
+    )
+
+
+@require_GET
+def download_signup_sample_csv(request):
+    csv_files = [
+        ("individual_signup_sample.csv", settings.SIGNUP_INDIVIDUAL_CSV),
+        ("business_signup_sample.csv", settings.SIGNUP_BUSINESS_CSV),
+    ]
+    return _download_csv_zip(csv_files, "signup_sample_csvs.zip")
+
+
+@require_GET
+def download_reset_sample_csv(request):
+    return _download_csv_response(
+        settings.RESET_PASSWORD_CSV,
+        "reset_password_sample.csv",
+    )
 
 
 def _report_artifact_files(report_dir):
@@ -403,7 +404,6 @@ def _report_artifact_files(report_dir):
 
 
 def _purge_expired_archived_reports(now=None):
-    """Permanently delete archived reports once 30 days have passed since execution time."""
     if not ARCHIVE_ROOT.is_dir() or ARCHIVE_ROOT.is_symlink():
         return 0
 
@@ -481,10 +481,7 @@ def _build_report_entry(execution_id, report_dir, archived=False):
         try:
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            logging.exception(
-                "Could not read summary for report run %s",
-                execution_id,
-            )
+            logging.exception("Could not read summary for report run %s", execution_id)
 
     suite_name_path = report_dir / "suite_name.txt"
     suite_name = (
@@ -505,10 +502,7 @@ def _build_report_entry(execution_id, report_dir, archived=False):
         try:
             status_data = json.loads(status_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            logging.exception(
-                "Could not read status for report run %s",
-                execution_id,
-            )
+            logging.exception("Could not read status for report run %s", execution_id)
 
     screenshots_dir = report_dir / "screenshots"
     screenshot_paths = (
@@ -534,18 +528,13 @@ def _build_report_entry(execution_id, report_dir, archived=False):
         "status": status_data.get("status", "unknown"),
         "status_message": status_data.get("message", ""),
         "started_at": _format_execution_time(execution_id),
-        "generated_at": _format_utc_timestamp(
-            summary.get("report_generated_at_utc")
-        ),
+        "generated_at": _format_utc_timestamp(summary.get("report_generated_at_utc")),
         "html_available": html_available,
         "pdf_available": pdf_available,
         "screenshot_count": sum(
-            path.is_file() and not path.is_symlink()
-            for path in screenshot_paths
+            path.is_file() and not path.is_symlink() for path in screenshot_paths
         ),
-        "has_run_config": (
-            run_config_path.is_file() and not run_config_path.is_symlink()
-        ),
+        "has_run_config": run_config_path.is_file() and not run_config_path.is_symlink(),
         "archived": archived,
         "days_left": days_left,
     }
@@ -565,9 +554,7 @@ def dashboard(request):
             for folder in sorted(ARCHIVE_ROOT.iterdir(), reverse=True):
                 if not folder.is_dir() or folder.is_symlink():
                     continue
-                all_reports.append(
-                    _build_report_entry(folder.name, folder, archived=True)
-                )
+                all_reports.append(_build_report_entry(folder.name, folder, archived=True))
     elif REPORTS_ROOT.exists():
         for folder in sorted(REPORTS_ROOT.iterdir(), reverse=True):
             if (
@@ -586,9 +573,7 @@ def dashboard(request):
     }
 
     if status_filter != "all":
-        filtered_reports = [
-            r for r in all_reports if r["status"] == status_filter
-        ]
+        filtered_reports = [r for r in all_reports if r["status"] == status_filter]
     else:
         filtered_reports = all_reports
 
@@ -597,20 +582,25 @@ def dashboard(request):
     page_obj = paginator.get_page(page_number)
     active_execution_id = _get_active_execution_id()
 
-    return render(request, "dashboard.html", {
-        "reports": page_obj,
-        "page_obj": page_obj,
-        "total_reports": status_counts["all"],
-        "filtered_total": paginator.count,
-        "status_filter": status_filter,
-        "status_counts": status_counts,
-        "active_tab": "bin" if is_archive_tab else "active",
-        "is_archive_tab": is_archive_tab,
-        "execution_running": (
-            _is_execution_running() or active_execution_id is not None
-        ),
-        "active_execution_id": active_execution_id,
-    })
+    return render(
+        request,
+        "dashboard.html",
+        {
+            "reports": page_obj,
+            "page_obj": page_obj,
+            "total_reports": status_counts["all"],
+            "filtered_total": paginator.count,
+            "status_filter": status_filter,
+            "status_counts": status_counts,
+            "active_tab": "bin" if is_archive_tab else "active",
+            "is_archive_tab": is_archive_tab,
+            "execution_running": (
+                _is_execution_running() or active_execution_id is not None
+            ),
+            "active_execution_id": active_execution_id,
+        },
+    )
+
 
 def _get_case_descriptions(suite_key):
     url_map = {
@@ -639,6 +629,7 @@ def _get_case_descriptions(suite_key):
             print(f"[{suite_key}:{prefix or 'default'}] CSV FETCH FAILED:", e)
     return descriptions
 
+
 def _get_test_cases(suite_key, browser_key=DEFAULT_BROWSER_KEY):
     suite = TEST_SUITES.get(suite_key)
     if suite is None:
@@ -646,8 +637,7 @@ def _get_test_cases(suite_key, browser_key=DEFAULT_BROWSER_KEY):
 
     test_file = suite["file"]
     browser_config = BROWSER_OPTIONS.get(
-        browser_key,
-        BROWSER_OPTIONS[DEFAULT_BROWSER_KEY],
+        browser_key, BROWSER_OPTIONS[DEFAULT_BROWSER_KEY]
     )
 
     command = [
@@ -689,10 +679,7 @@ def _get_test_cases(suite_key, browser_key=DEFAULT_BROWSER_KEY):
                 node_ids.append(node_id)
             continue
 
-        direct_match = re.match(
-            r"(automation/tests/[^ ]+\.py::[^ ]+)",
-            line.strip()
-        )
+        direct_match = re.match(r"(automation/tests/[^ ]+\.py::[^ ]+)", line.strip())
         if direct_match:
             node_id = direct_match.group(1)
             if node_id not in node_ids:
@@ -710,6 +697,10 @@ def _get_test_cases(suite_key, browser_key=DEFAULT_BROWSER_KEY):
     for node_id in node_ids:
         test_name = node_id.split("::", 1)[-1]
         tc_match = re.search(r"TC\d+", test_name, re.IGNORECASE)
+        label = test_name
+        case_id = test_name
+        slug = f"{suite_key}-{re.sub(r'[^a-z0-9]+', '-', test_name.lower()).strip('-')}"
+        desc = ""
 
         if tc_match:
             raw_num = tc_match.group(0).upper()
@@ -718,16 +709,25 @@ def _get_test_cases(suite_key, browser_key=DEFAULT_BROWSER_KEY):
 
             if "individual" in test_name.lower():
                 desc = descriptions.get(f"individual:{case_key}", "")
+                case_id = f"IND-{case_key}"
+                slug = f"{suite_key}-individual-{case_key.lower()}"
                 label = f"Individual - {raw_num} — {desc}" if desc else f"Individual - {raw_num}"
             elif "business" in test_name.lower():
                 desc = descriptions.get(f"business:{case_key}", "")
+                case_id = f"BUS-{case_key}"
+                slug = f"{suite_key}-business-{case_key.lower()}"
                 label = f"Business - {raw_num} — {desc}" if desc else f"Business - {raw_num}"
             else:
                 desc = descriptions.get(case_key, "")
+                case_id = case_key
+                slug = f"{suite_key}-{case_key.lower()}"
                 label = f"{raw_num} — {desc}" if desc else raw_num
-                
+
         test_cases.append({
             "nodeid": node_id,
+            "case_id": case_id,
+            "slug": slug,
+            "description": desc,
             "label": label,
         })
 
@@ -741,56 +741,39 @@ def test_cases(request, suite):
         if browser_key not in BROWSER_OPTIONS:
             raise ValueError("Invalid browser selected.")
         cases = _get_test_cases(suite, browser_key)
-        return JsonResponse({
-            "suite": suite,
-            "count": len(cases),
-            "test_cases": cases,
-        })
+        return JsonResponse({"suite": suite, "count": len(cases), "test_cases": cases})
     except (ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
-        return JsonResponse({
-            "error": str(error),
-            "test_cases": [],
-        }, status=400)
+        return JsonResponse({"error": str(error), "test_cases": []}, status=400)
 
 
 def _write_execution_status(report_dir, status, message, process_id=None):
     status_data = {
         "status": status,
         "message": message,
-        "updated_at": datetime.now(timezone.utc).isoformat(
-            timespec="seconds"
-        ).replace("+00:00", "Z"),
+        "updated_at": datetime.now(timezone.utc)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z"),
         "timezone": "UTC",
     }
     if process_id is not None:
         status_data["process_id"] = process_id
 
     status_path = report_dir / "status.json"
-    status_path.write_text(
-        json.dumps(status_data, indent=2),
-        encoding="utf-8"
-    )
+    status_path.write_text(json.dumps(status_data, indent=2), encoding="utf-8")
 
 
 def _request_process_stop(execution_id, report_dir, process, reason):
     with _EXECUTION_PROCESSES_LOCK:
         if _EXECUTION_PROCESSES.get(execution_id) is not process:
             return "inactive"
-
         if process.poll() is not None:
             return "finished"
-
         if execution_id in _STOP_REQUESTED_EXECUTIONS:
             return "requested"
 
         _STOP_REQUESTED_EXECUTIONS.add(execution_id)
         try:
-            _write_execution_status(
-                report_dir,
-                "stopping",
-                reason,
-                process_id=process.pid,
-            )
+            _write_execution_status(report_dir, "stopping", reason, process_id=process.pid)
         except OSError:
             _STOP_REQUESTED_EXECUTIONS.discard(execution_id)
             raise
@@ -806,10 +789,6 @@ def _request_process_stop(execution_id, report_dir, process, reason):
                     "The stop signal could not reach the test process.",
                     process_id=process.pid,
                 )
-                logging.warning(
-                    "Stop signal did not reach test execution %s",
-                    execution_id,
-                )
                 return "failed"
             return "finished"
         except OSError:
@@ -821,10 +800,7 @@ def _request_process_stop(execution_id, report_dir, process, reason):
                     "Could not send a stop signal to the test process.",
                     process_id=process.pid,
                 )
-            logging.exception(
-                "Could not stop test execution %s",
-                execution_id,
-            )
+            logging.exception("Could not stop test execution %s", execution_id)
             return "failed"
         return "requested"
 
@@ -832,7 +808,6 @@ def _request_process_stop(execution_id, report_dir, process, reason):
 def _monitor_dashboard_connection(execution_id, report_dir, process):
     while process.poll() is None:
         time.sleep(2)
-
         with _EXECUTION_PROCESSES_LOCK:
             if _EXECUTION_PROCESSES.get(execution_id) is not process:
                 return
@@ -840,20 +815,14 @@ def _monitor_dashboard_connection(execution_id, report_dir, process):
 
         if (
             last_heartbeat is not None
-            and time.monotonic() - last_heartbeat
-            > DASHBOARD_HEARTBEAT_TIMEOUT_SECONDS
+            and time.monotonic() - last_heartbeat > DASHBOARD_HEARTBEAT_TIMEOUT_SECONDS
         ):
-            result = _request_process_stop(
+            _request_process_stop(
                 execution_id,
                 report_dir,
                 process,
                 "Dashboard connection was lost. Stopping the test process.",
             )
-            if result == "requested":
-                logging.info(
-                    "Stopped test execution %s after dashboard disconnect",
-                    execution_id,
-                )
             return
 
 
@@ -871,10 +840,7 @@ def _monitor_orphaned_process_group(report_dir, process_id):
             )
             return
         except OSError:
-            logging.exception(
-                "Could not check stopped test process %s",
-                report_dir.name,
-            )
+            logging.exception("Could not check stopped test process %s", report_dir.name)
             return
         time.sleep(0.25)
 
@@ -883,10 +849,7 @@ def _monitor_orphaned_process_group(report_dir, process_id):
     except ProcessLookupError:
         pass
     except OSError:
-        logging.exception(
-            "Could not force-stop test process %s",
-            report_dir.name,
-        )
+        logging.exception("Could not force-stop test process %s", report_dir.name)
         return
 
     _write_execution_status(
@@ -920,10 +883,7 @@ def _stop_executions_on_server_exit():
             except ProcessLookupError:
                 pass
             except OSError:
-                logging.exception(
-                    "Could not force-stop test execution %s",
-                    execution_id,
-                )
+                logging.exception("Could not force-stop test execution %s", execution_id)
                 continue
         _write_execution_status(
             report_dir,
@@ -940,7 +900,6 @@ def _monitor_process(process, report_dir, suite_name, lock_file):
     execution_id = report_dir.name
     try:
         return_code = process.wait()
-
         with _EXECUTION_PROCESSES_LOCK:
             was_stopped = execution_id in _STOP_REQUESTED_EXECUTIONS
 
@@ -980,21 +939,14 @@ def _start_test_execution(
     suite_name,
     lock_file,
     browser_name=BROWSER_NAME,
+    extra_env=None,
 ):
     report_dir = report_paths["report_dir"]
     log_path = report_dir / "execution.log"
 
     try:
-        (report_dir / "suite_name.txt").write_text(
-            suite_name,
-            encoding="utf-8"
-        )
-
-        (report_dir / "browser.txt").write_text(
-            browser_name,
-            encoding="utf-8"
-        )
-
+        (report_dir / "suite_name.txt").write_text(suite_name, encoding="utf-8")
+        (report_dir / "browser.txt").write_text(browser_name, encoding="utf-8")
         (report_dir / "run_config.json").write_text(
             json.dumps({
                 "suite_name": suite_name,
@@ -1007,11 +959,14 @@ def _start_test_execution(
         _write_execution_status(
             report_dir,
             "running",
-            f"Running {suite_name} in {browser_name}..."
+            f"Running {suite_name} in {browser_name}...",
         )
 
-        log_file = open(log_path, "w", encoding="utf-8")
+        env = os.environ.copy()
+        if extra_env:
+            env.update(extra_env)
 
+        log_file = open(log_path, "w", encoding="utf-8")
         try:
             process = subprocess.Popen(
                 command,
@@ -1019,6 +974,7 @@ def _start_test_execution(
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
+                env=env,
             )
         finally:
             log_file.close()
@@ -1034,41 +990,28 @@ def _start_test_execution(
             process_id=process.pid,
         )
 
-        monitor = threading.Thread(
+        threading.Thread(
             target=_monitor_process,
             args=(process, report_dir, suite_name, lock_file),
             daemon=True,
-        )
-        monitor.start()
+        ).start()
 
-        heartbeat_monitor = threading.Thread(
+        threading.Thread(
             target=_monitor_dashboard_connection,
             args=(report_dir.name, report_dir, process),
             daemon=True,
-        )
-        heartbeat_monitor.start()
+        ).start()
 
-        messages.success(
-            request,
-            f"{suite_name} started in {browser_name}: {report_dir.name}"
-        )
+        messages.success(request, f"{suite_name} started in {browser_name}: {report_dir.name}")
 
     except Exception as error:
-        _write_execution_status(
-            report_dir,
-            "failed",
-            f"Could not start {suite_name}: {error}"
-        )
+        _write_execution_status(report_dir, "failed", f"Could not start {suite_name}: {error}")
         _release_execution_lock(lock_file)
-        messages.error(
-            request,
-            f"Could not start {suite_name}: {error}"
-        )
+        messages.error(request, f"Could not start {suite_name}: {error}")
 
 
 def _run_suite(request, suite_key):
     suite = TEST_SUITES.get(suite_key)
-
     if suite is None:
         messages.error(request, "Invalid test suite selected.")
         return redirect("dashboard")
@@ -1077,21 +1020,19 @@ def _run_suite(request, suite_key):
     test_file = suite["file"]
     suite_name = suite["name"]
     browser_config = _get_browser_config(request)
-    browser_key = request.POST.get(
-        "browser",
-        DEFAULT_BROWSER_KEY,
-    ).lower().strip()
+    browser_key = request.POST.get("browser", DEFAULT_BROWSER_KEY).lower().strip()
     if browser_key not in BROWSER_OPTIONS:
         messages.error(request, "Invalid browser selected.")
         return redirect("dashboard")
 
     if run_mode == "single":
-        selected_node_ids = list(dict.fromkeys(
-            node_id.strip()
-            for node_id in request.POST.getlist("nodeids")
-            if node_id.strip()
-        ))
-
+        selected_node_ids = list(
+            dict.fromkeys(
+                node_id.strip()
+                for node_id in request.POST.getlist("nodeids")
+                if node_id.strip()
+            )
+        )
         if not selected_node_ids:
             messages.error(request, "Please select at least one test case.")
             return redirect("dashboard")
@@ -1107,32 +1048,95 @@ def _run_suite(request, suite_key):
             messages.error(
                 request,
                 "One or more selected test cases are invalid. "
-                "Please refresh the dashboard and try again."
+                "Please refresh the dashboard and try again.",
             )
             return redirect("dashboard")
 
-        suite_name = f"{suite_name} - {len(selected_node_ids)} Selected Cases"
+        selected_labels = []
+        for node_id in selected_node_ids:
+            test_name = node_id.split("::", 1)[-1]
+            tc_match = re.search(r"TC\d+", test_name, re.IGNORECASE)
+            if tc_match:
+                prefix = ""
+                if "individual" in test_name.lower():
+                    prefix = "IND-"
+                elif "business" in test_name.lower():
+                    prefix = "BUS-"
+                selected_labels.append(f"{prefix}{tc_match.group(0).upper()}")
+            else:
+                selected_labels.append(test_name)
+
+        if len(selected_labels) <= 3:
+            suite_name = f"{suite_name} ({', '.join(selected_labels)})"
+        else:
+            suite_name = (
+                f"{suite_name} ({', '.join(selected_labels[:3])} "
+                f"+{len(selected_labels) - 3} more)"
+            )
+
         pytest_targets = selected_node_ids
 
     elif run_mode == "all":
         pytest_targets = [test_file]
-
     else:
         messages.error(request, "Invalid execution mode.")
         return redirect("dashboard")
 
-    lock_file = _acquire_execution_lock()
+    # --- HANDLE OPTIONAL UPLOADED CSV ---
+    data_source = request.POST.get("data_source", "existing")
+    extra_env = {}
 
+    if data_source == "upload":
+        settings.UPLOADED_CSV_DIR.mkdir(parents=True, exist_ok=True)
+        if suite_key == "signup":
+            ind_file = request.FILES.get("csv_individual")
+            bus_file = request.FILES.get("csv_business")
+
+            if not ind_file and not bus_file:
+                messages.error(
+                    request,
+                    "Please upload at least one Signup CSV (Individual or Business).",
+                )
+                return redirect("dashboard")
+
+            if ind_file:
+                if not ind_file.name.lower().endswith(".csv"):
+                    messages.error(request, "Only .csv files are allowed.")
+                    return redirect("dashboard")
+                ind_path = settings.UPLOADED_CSV_DIR / f"signup_individual_{int(time.time())}.csv"
+                ind_path.write_bytes(ind_file.read())
+                extra_env["INDIVIDUAL_CSV_OVERRIDE"] = str(ind_path)
+
+            if bus_file:
+                if not bus_file.name.lower().endswith(".csv"):
+                    messages.error(request, "Only .csv files are allowed.")
+                    return redirect("dashboard")
+                bus_path = settings.UPLOADED_CSV_DIR / f"signup_business_{int(time.time())}.csv"
+                bus_path.write_bytes(bus_file.read())
+                extra_env["BUSINESS_CSV_OVERRIDE"] = str(bus_path)
+        else:
+            uploaded_file = request.FILES.get("csv_file")
+            if not uploaded_file:
+                messages.error(request, "Please upload a CSV file.")
+                return redirect("dashboard")
+
+            if not uploaded_file.name.lower().endswith(".csv"):
+                messages.error(request, "Only .csv files are allowed.")
+                return redirect("dashboard")
+
+            save_path = settings.UPLOADED_CSV_DIR / f"{suite_key}_{int(time.time())}.csv"
+            save_path.write_bytes(uploaded_file.read())
+
+            env_key = "LOGIN_CSV_OVERRIDE" if suite_key == "login" else "RESET_CSV_OVERRIDE"
+            extra_env[env_key] = str(save_path)
+
+    lock_file = _acquire_execution_lock()
     if lock_file is None:
-        messages.error(
-            request,
-            "Another test execution is already running. Please wait."
-        )
+        messages.error(request, "Another test execution is already running. Please wait.")
         return redirect("dashboard")
 
     try:
         report_paths = create_report_directory()
-
         command = [
             sys.executable,
             "-m",
@@ -1153,8 +1157,8 @@ def _run_suite(request, suite_key):
             suite_name,
             lock_file,
             browser_name=browser_config["name"],
+            extra_env=extra_env,
         )
-
     except Exception as error:
         _release_execution_lock(lock_file)
         messages.error(request, f"Could not start {suite_name}: {error}")
@@ -1180,26 +1184,18 @@ def run_reset_password_tests(request):
 @require_POST
 def run_all_suites(request):
     lock_file = _acquire_execution_lock()
-
     if lock_file is None:
-        messages.error(
-            request,
-            "Another test execution is already running. Please wait."
-        )
+        messages.error(request, "Another test execution is already running. Please wait.")
         return redirect("dashboard")
 
     try:
         report_paths = create_report_directory()
-        browser_key = request.POST.get(
-            "browser",
-            DEFAULT_BROWSER_KEY,
-        ).lower().strip()
+        browser_key = request.POST.get("browser", DEFAULT_BROWSER_KEY).lower().strip()
         if browser_key not in BROWSER_OPTIONS:
             raise ValueError("Invalid browser selected.")
         browser_config = BROWSER_OPTIONS[browser_key]
 
         test_files = [suite["file"] for suite in TEST_SUITES.values()]
-
         command = [
             sys.executable,
             "-m",
@@ -1221,7 +1217,6 @@ def run_all_suites(request):
             lock_file,
             browser_name=browser_config["name"],
         )
-
     except Exception as error:
         _release_execution_lock(lock_file)
         messages.error(request, f"Could not start All Suites: {error}")
@@ -1246,10 +1241,7 @@ def rerun_test_run(request, execution_id):
 
     lock_file = _acquire_execution_lock()
     if lock_file is None:
-        messages.error(
-            request,
-            "Another test execution is already running. Please wait.",
-        )
+        messages.error(request, "Another test execution is already running. Please wait.")
         return redirect("dashboard")
 
     try:
@@ -1271,10 +1263,7 @@ def rerun_test_run(request, execution_id):
         )
     except Exception as error:
         _release_execution_lock(lock_file)
-        messages.error(
-            request,
-            f"Could not re-run {config.get('suite_name', 'tests')}: {error}",
-        )
+        messages.error(request, f"Could not re-run {config.get('suite_name', 'tests')}: {error}")
 
     return redirect("dashboard")
 
@@ -1283,20 +1272,12 @@ def rerun_test_run(request, execution_id):
 def execution_lock_status(request):
     active_execution_id = _get_active_execution_id()
     response_data = {
-        "running": (
-            _is_execution_running() or active_execution_id is not None
-        ),
+        "running": _is_execution_running() or active_execution_id is not None,
         "execution_id": active_execution_id,
     }
     if active_execution_id is not None:
-        response_data["stop_url"] = reverse(
-            "stop_execution",
-            args=[active_execution_id],
-        )
-        response_data["heartbeat_url"] = reverse(
-            "execution_heartbeat",
-            args=[active_execution_id],
-        )
+        response_data["stop_url"] = reverse("stop_execution", args=[active_execution_id])
+        response_data["heartbeat_url"] = reverse("execution_heartbeat", args=[active_execution_id])
     return JsonResponse(response_data)
 
 
@@ -1305,10 +1286,7 @@ def execution_heartbeat(request, execution_id):
     with _EXECUTION_PROCESSES_LOCK:
         process = _EXECUTION_PROCESSES.get(execution_id)
         if process is None or process.poll() is not None:
-            return JsonResponse(
-                {"error": "Execution is not active."},
-                status=409,
-            )
+            return JsonResponse({"error": "Execution is not active."}, status=409)
         _EXECUTION_HEARTBEATS[execution_id] = time.monotonic()
     return JsonResponse({"received": True})
 
@@ -1316,7 +1294,6 @@ def execution_heartbeat(request, execution_id):
 @require_POST
 def stop_execution(request, execution_id):
     report_dir = _get_execution_directory(execution_id)
-
     with _EXECUTION_PROCESSES_LOCK:
         process = _EXECUTION_PROCESSES.get(execution_id)
         is_registered_process = process is not None
@@ -1360,18 +1337,14 @@ def stop_execution(request, execution_id):
             f"Could not stop the test process: {error}",
             process_id=process_id,
         )
-        logging.exception(
-            "Could not stop test execution %s",
-            execution_id,
-        )
+        logging.exception("Could not stop test execution %s", execution_id)
         messages.error(request, f"Could not stop the test process: {error}")
     else:
-        watcher = threading.Thread(
+        threading.Thread(
             target=_monitor_orphaned_process_group,
             args=(report_dir, process_id),
             daemon=True,
-        )
-        watcher.start()
+        ).start()
         messages.success(request, "Stop requested for the running test.")
 
     return redirect("dashboard")
@@ -1385,16 +1358,16 @@ def execution_status(request, execution_id):
     if not status_path.is_file():
         return JsonResponse({
             "status": "unknown",
-            "message": "Execution status is not available yet."
+            "message": "Execution status is not available yet.",
         })
 
     try:
         status_data = json.loads(status_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return JsonResponse({
-            "status": "unknown",
-            "message": "Could not read execution status."
-        }, status=500)
+        return JsonResponse(
+            {"status": "unknown", "message": "Could not read execution status."},
+            status=500,
+        )
 
     return JsonResponse({
         key: status_data[key]
@@ -1410,38 +1383,29 @@ def view_html_report(request, execution_id):
         report_dir / "html" / f"{execution_id}.html",
     )
     report_path = next(
-        (
-            path
-            for path in html_files
-            if path.is_file() and not path.is_symlink()
-        ),
+        (path for path in html_files if path.is_file() and not path.is_symlink()),
         None,
     )
-
     if report_path is None:
         raise Http404("Report not found")
-
     return FileResponse(open(report_path, "rb"), content_type="text/html")
 
 
 def view_pdf_report(request, execution_id):
     report_dir = _get_execution_directory(execution_id, allow_archive=True)
     report_path = report_dir / "pdf" / "report.pdf"
-
     if not report_path.is_file() or report_path.is_symlink():
         raise Http404("PDF report not found")
-
     return FileResponse(open(report_path, "rb"), content_type="application/pdf")
+
 
 def view_screenshots(request, execution_id):
     report_dir = _get_execution_directory(execution_id, allow_archive=True)
     screenshots_dir = report_dir / "screenshots"
-
     if screenshots_dir.is_symlink():
         raise Http404("Screenshots not found")
 
     screenshots = []
-
     if screenshots_dir.is_dir():
         screenshots = [
             {
@@ -1452,10 +1416,11 @@ def view_screenshots(request, execution_id):
             if path.is_file() and not path.is_symlink()
         ]
 
-    return render(request, "screenshot_gallery.html", {
-        "execution_id": execution_id,
-        "screenshots": screenshots,
-    })
+    return render(
+        request,
+        "screenshot_gallery.html",
+        {"execution_id": execution_id, "screenshots": screenshots},
+    )
 
 
 def view_screenshot(request, execution_id, filename):
@@ -1472,7 +1437,6 @@ def view_screenshot(request, execution_id, filename):
         raise Http404("Screenshot not found")
 
     screenshot_path = screenshot_path.resolve()
-
     if screenshot_path.parent != screenshots_dir.resolve() or not screenshot_path.is_file():
         raise Http404("Screenshot not found")
 
@@ -1481,7 +1445,6 @@ def view_screenshot(request, execution_id, filename):
 
 @require_POST
 def delete_test_run(request, execution_id):
-    """Move an active test run straight to Archive / Bin."""
     report_dir = _get_execution_directory(execution_id, allow_archive=False)
     status_path = report_dir / "status.json"
 
@@ -1492,7 +1455,7 @@ def delete_test_run(request, execution_id):
                 messages.error(
                     request,
                     "This test execution is still running or stopping. "
-                    "Try again after it finishes."
+                    "Try again after it finishes.",
                 )
                 return redirect("dashboard")
         except (OSError, ValueError):
@@ -1519,14 +1482,13 @@ def delete_test_run(request, execution_id):
     messages.success(
         request,
         f"Moved test run {execution_id} to Archive / Bin. "
-        "It will be permanently deleted 30 days after execution time."
+        "It will be permanently deleted 30 days after execution time.",
     )
     return redirect("dashboard")
 
 
 @require_POST
 def restore_archived_report(request, execution_id):
-    """Restore a report from Archive / Bin back to Active Reports."""
     if not _is_valid_execution_id(execution_id) or ARCHIVE_ROOT.is_symlink():
         raise Http404("Archived report not found")
 
@@ -1541,10 +1503,7 @@ def restore_archived_report(request, execution_id):
 
     destination = REPORTS_ROOT / execution_id
     if destination.exists() or destination.is_symlink():
-        messages.error(
-            request,
-            "A report with this ID already exists in Active Reports.",
-        )
+        messages.error(request, "A report with this ID already exists in Active Reports.")
         return redirect(f"{reverse('dashboard')}?tab=bin")
 
     try:
@@ -1560,7 +1519,6 @@ def restore_archived_report(request, execution_id):
 
 @require_POST
 def delete_archived_report(request, execution_id):
-    """Permanently delete a report from Archive / Bin immediately."""
     if not _is_valid_execution_id(execution_id) or ARCHIVE_ROOT.is_symlink():
         raise Http404("Archived report not found")
 
@@ -1583,6 +1541,7 @@ def delete_archived_report(request, execution_id):
     messages.success(request, f"Report run {execution_id} was permanently deleted.")
     return redirect(f"{reverse('dashboard')}?tab=bin")
 
+
 MAIL_SCRIPT = '''
 on run argv
     set emailSubject to item 1 of argv
@@ -1598,6 +1557,7 @@ on run argv
     end tell
 end run
 '''
+
 
 @require_POST
 def email_report(request, execution_id):
@@ -1634,7 +1594,10 @@ def email_report(request, execution_id):
     try:
         subprocess.run(
             ["osascript", "-e", MAIL_SCRIPT, subject, body, str(pdf_path)],
-            check=True, capture_output=True, text=True, timeout=30,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
     except subprocess.CalledProcessError as error:
         logging.error("Mail script failed: %s", error.stderr)
