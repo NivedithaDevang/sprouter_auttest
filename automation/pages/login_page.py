@@ -75,12 +75,26 @@ class LoginPage:
 #This function prepares a locator that can identify website error messages, 
 # even when the error is not inside your predefined error elements.
     def _error_locator(self, expected_message=""):
-        css = ", ".join(f"{s}:visible" for s in ERROR_SELECTORS)
+        base_selectors = list(ERROR_SELECTORS) + [
+            '[role="alert"]',
+            '[role="status"]',
+            '.toast',
+            '.toast-message',
+            '[data-sonner-toast]',
+            '.error',
+            '.error-message',
+            '.alert-danger',
+        ]
+        # Remove duplicates while keeping order
+        unique_selectors = list(dict.fromkeys(base_selectors))
+        css = ", ".join(f"{s}:visible" for s in unique_selectors)
         errors = self.page.locator(css).filter(has_text=re.compile(r"\S"))
 
         if expected_message:
             errors = errors.or_(
-                self.page.get_by_text(expected_message, exact=False)
+                self.page.get_by_text(
+                    re.compile(re.escape(expected_message.strip()), re.IGNORECASE)
+                )
             )
         return errors
 
@@ -90,18 +104,26 @@ class LoginPage:
         expected_message="",
         timeout=DEFAULT_TIMEOUT_MS,
     ):
-        """Passes if URL reaches /home; otherwise captures website error within 3s."""
+        """Wait for either /home redirect or a visible website error message."""
+        import time
+
         errors = self._error_locator(expected_message)
+        deadline = time.monotonic() + (timeout / 1000.0)
 
-        try:
-            errors.first.wait_for(state="visible", timeout=ERROR_TIMEOUT_MS)
-            text = errors.first.inner_text(timeout=ERROR_READ_TIMEOUT_MS).strip()
-            return LoginResult(success=False, error_text=text)
-        except PlaywrightTimeoutError:
-            pass
+        while time.monotonic() < deadline:
+            # 1. Check if login succeeded and redirected
+            if "/home" in self.page.url:
+                return LoginResult(success=True)
 
-        try:
-            self.page.wait_for_url("**/home*", timeout=timeout)
-            return LoginResult(success=True)
-        except PlaywrightTimeoutError:
-            return LoginResult(success=False, error_text="")
+            # 2. Check if any error element is now visible
+            try:
+                if errors.first.is_visible():
+                    text = errors.first.inner_text(timeout=ERROR_READ_TIMEOUT_MS).strip()
+                    if text:
+                        return LoginResult(success=False, error_text=text)
+            except PlaywrightTimeoutError:
+                pass
+
+            self.page.wait_for_timeout(250)
+
+        return LoginResult(success=False, error_text="")

@@ -1,5 +1,4 @@
 import atexit
-import csv
 import fcntl
 import io
 import json
@@ -61,6 +60,17 @@ BROWSER_OPTIONS = {
 
 DEFAULT_BROWSER_KEY = "chrome"
 BROWSER_NAME = BROWSER_OPTIONS[DEFAULT_BROWSER_KEY]["name"]
+
+
+ENVIRONMENT_OPTIONS = {
+    "dev": {"name": "DEV"},
+    "production": {"name": "PRODUCTION"},
+}
+DEFAULT_ENVIRONMENT_KEY = "dev"
+
+
+def _get_environment_key(request):
+    return request.POST.get("environment", DEFAULT_ENVIRONMENT_KEY).strip().lower()
 
 
 def _get_browser_config(request):
@@ -552,7 +562,11 @@ def dashboard(request):
     if is_archive_tab:
         if ARCHIVE_ROOT.is_dir() and not ARCHIVE_ROOT.is_symlink():
             for folder in sorted(ARCHIVE_ROOT.iterdir(), reverse=True):
-                if not folder.is_dir() or folder.is_symlink():
+                if (
+                    not folder.is_dir()
+                    or folder.is_symlink()
+                    or _parse_execution_datetime(folder.name) is None
+                ):
                     continue
                 all_reports.append(_build_report_entry(folder.name, folder, archived=True))
     elif REPORTS_ROOT.exists():
@@ -561,6 +575,7 @@ def dashboard(request):
                 not folder.is_dir()
                 or folder.is_symlink()
                 or folder.name == ARCHIVE_ROOT.name
+                or _parse_execution_datetime(folder.name) is None
             ):
                 continue
             all_reports.append(_build_report_entry(folder.name, folder))
@@ -582,6 +597,16 @@ def dashboard(request):
     page_obj = paginator.get_page(page_number)
     active_execution_id = _get_active_execution_id()
 
+    suite_names = [
+        suite["name"].replace(" Tests", "")
+        for suite in TEST_SUITES.values()
+    ]
+    suite_summary = (
+        ", ".join(suite_names[:-1]) + f" & {suite_names[-1]}"
+        if len(suite_names) > 1
+        else (suite_names[0] if suite_names else "")
+    )
+
     return render(
         request,
         "dashboard.html",
@@ -598,9 +623,11 @@ def dashboard(request):
                 _is_execution_running() or active_execution_id is not None
             ),
             "active_execution_id": active_execution_id,
+            "total_suites": len(TEST_SUITES),
+            "suite_names": suite_names,
+            "suite_summary": suite_summary,
         },
     )
-
 
 def _get_case_descriptions(suite_key):
     url_map = {
@@ -952,6 +979,7 @@ def _start_test_execution(
                 "suite_name": suite_name,
                 "browser_name": browser_name,
                 "command": command,
+                "extra_env": extra_env,
             }),
             encoding="utf-8",
         )
@@ -1016,14 +1044,22 @@ def _run_suite(request, suite_key):
         messages.error(request, "Invalid test suite selected.")
         return redirect("dashboard")
 
+    environment_key = _get_environment_key(request)
+    if environment_key not in ENVIRONMENT_OPTIONS:
+        messages.error(request, "Invalid environment selected.")
+        return redirect("dashboard")
+
     run_mode = request.POST.get("run_mode", "all")
     test_file = suite["file"]
-    suite_name = suite["name"]
+    suite_name = f"{suite['name']} [{ENVIRONMENT_OPTIONS[environment_key]['name']}]"
     browser_config = _get_browser_config(request)
     browser_key = request.POST.get("browser", DEFAULT_BROWSER_KEY).lower().strip()
     if browser_key not in BROWSER_OPTIONS:
         messages.error(request, "Invalid browser selected.")
         return redirect("dashboard")
+
+    data_source = request.POST.get("data_source", "existing")
+    extra_env = {"TARGET_ENV": environment_key}
 
     if run_mode == "single":
         selected_node_ids = list(
@@ -1037,44 +1073,66 @@ def _run_suite(request, suite_key):
             messages.error(request, "Please select at least one test case.")
             return redirect("dashboard")
 
-        try:
-            available_cases = _get_test_cases(suite_key, browser_key)
-        except Exception as error:
-            messages.error(request, f"Could not load test cases: {error}")
-            return redirect("dashboard")
+        if data_source == "upload":
+            # Build a pytest -k filter expression, e.g. "TC02" or "TC01 or TC03"
+            k_terms = []
+            for raw_id in selected_node_ids:
+                clean_id = raw_id.split(":", 1)[-1].strip()
+                if clean_id:
+                    k_terms.append(clean_id)
 
-        valid_node_ids = {case["nodeid"] for case in available_cases}
-        if any(node_id not in valid_node_ids for node_id in selected_node_ids):
-            messages.error(
-                request,
-                "One or more selected test cases are invalid. "
-                "Please refresh the dashboard and try again.",
-            )
-            return redirect("dashboard")
+            extra_env["CUSTOM_TEST_CASES"] = ",".join(k_terms)
+            pytest_targets = [test_file]
+            if k_terms:
+                pytest_targets.extend(["-k", " or ".join(k_terms)])
 
-        selected_labels = []
-        for node_id in selected_node_ids:
-            test_name = node_id.split("::", 1)[-1]
-            tc_match = re.search(r"TC\d+", test_name, re.IGNORECASE)
-            if tc_match:
-                prefix = ""
-                if "individual" in test_name.lower():
-                    prefix = "IND-"
-                elif "business" in test_name.lower():
-                    prefix = "BUS-"
-                selected_labels.append(f"{prefix}{tc_match.group(0).upper()}")
+            if len(selected_node_ids) <= 3:
+                suite_name = f"{suite_name} ({', '.join(selected_node_ids)})"
             else:
-                selected_labels.append(test_name)
-
-        if len(selected_labels) <= 3:
-            suite_name = f"{suite_name} ({', '.join(selected_labels)})"
+                suite_name = (
+                    f"{suite_name} ({', '.join(selected_node_ids[:3])} "
+                    f"+{len(selected_node_ids) - 3} more)"
+                )
         else:
-            suite_name = (
-                f"{suite_name} ({', '.join(selected_labels[:3])} "
-                f"+{len(selected_labels) - 3} more)"
-            )
+            # Existing Google Sheet mode: keep original pytest nodeid validation
+            try:
+                available_cases = _get_test_cases(suite_key, browser_key)
+            except Exception as error:
+                messages.error(request, f"Could not load test cases: {error}")
+                return redirect("dashboard")
 
-        pytest_targets = selected_node_ids
+            valid_node_ids = {case["nodeid"] for case in available_cases}
+            if any(node_id not in valid_node_ids for node_id in selected_node_ids):
+                messages.error(
+                    request,
+                    "One or more selected test cases are invalid. "
+                    "Please refresh the dashboard and try again.",
+                )
+                return redirect("dashboard")
+
+            selected_labels = []
+            for node_id in selected_node_ids:
+                test_name = node_id.split("::", 1)[-1]
+                tc_match = re.search(r"TC\d+", test_name, re.IGNORECASE)
+                if tc_match:
+                    prefix = ""
+                    if "individual" in test_name.lower():
+                        prefix = "IND-"
+                    elif "business" in test_name.lower():
+                        prefix = "BUS-"
+                    selected_labels.append(f"{prefix}{tc_match.group(0).upper()}")
+                else:
+                    selected_labels.append(test_name)
+
+            if len(selected_labels) <= 3:
+                suite_name = f"{suite_name} ({', '.join(selected_labels)})"
+            else:
+                suite_name = (
+                    f"{suite_name} ({', '.join(selected_labels[:3])} "
+                    f"+{len(selected_labels) - 3} more)"
+                )
+
+            pytest_targets = selected_node_ids
 
     elif run_mode == "all":
         pytest_targets = [test_file]
@@ -1083,9 +1141,6 @@ def _run_suite(request, suite_key):
         return redirect("dashboard")
 
     # --- HANDLE OPTIONAL UPLOADED CSV ---
-    data_source = request.POST.get("data_source", "existing")
-    extra_env = {}
-
     if data_source == "upload":
         settings.UPLOADED_CSV_DIR.mkdir(parents=True, exist_ok=True)
         if suite_key == "signup":
@@ -1165,7 +1220,6 @@ def _run_suite(request, suite_key):
 
     return redirect("dashboard")
 
-
 @require_POST
 def run_login_tests(request):
     return _run_suite(request, "login")
@@ -1195,6 +1249,10 @@ def run_all_suites(request):
             raise ValueError("Invalid browser selected.")
         browser_config = BROWSER_OPTIONS[browser_key]
 
+        environment_key = _get_environment_key(request)
+        if environment_key not in ENVIRONMENT_OPTIONS:
+            raise ValueError("Invalid environment selected.")
+
         test_files = [suite["file"] for suite in TEST_SUITES.values()]
         command = [
             sys.executable,
@@ -1213,9 +1271,10 @@ def run_all_suites(request):
             request,
             report_paths,
             command,
-            "All Suites",
+            f"All Suites [{ENVIRONMENT_OPTIONS[environment_key]['name']}]",
             lock_file,
             browser_name=browser_config["name"],
+            extra_env={"TARGET_ENV": environment_key},
         )
     except Exception as error:
         _release_execution_lock(lock_file)
@@ -1260,6 +1319,7 @@ def rerun_test_run(request, execution_id):
             config["suite_name"],
             lock_file,
             browser_name=config.get("browser_name", BROWSER_NAME),
+            extra_env=config.get("extra_env"),
         )
     except Exception as error:
         _release_execution_lock(lock_file)
@@ -1607,3 +1667,97 @@ def email_report(request, execution_id):
         messages.error(request, "Could not open the Mail app.")
 
     return redirect("dashboard")
+
+def suite_detail(request, suite):
+    if suite not in TEST_SUITES:
+        raise Http404("Test suite not found")
+
+    suite_info = TEST_SUITES[suite]
+    active_execution_id = _get_active_execution_id()
+
+    # Map each suite to its run URL and sample download URL
+    run_urls = {
+        "login": reverse("run_login_tests"),
+        "signup": reverse("run_signup_tests"),
+        "reset": reverse("run_reset_password_tests"),
+    }
+    sample_download_urls = {
+        "login": reverse("download_login_sample_csv"),
+        "signup": reverse("download_signup_sample_csv"),
+        "reset": reverse("download_reset_sample_csv"),
+    }
+
+    return render(
+        request,
+        "suite_detail.html",
+        {
+            "suite_key": suite,
+            "suite_name": suite_info["name"],
+            "run_url": run_urls[suite],
+            "sample_download_url": sample_download_urls[suite],
+            "case_url": reverse("test_cases", args=[suite]),
+            "execution_running": _is_execution_running() or active_execution_id is not None,
+            "active_execution_id": active_execution_id,
+            "sidebar_suites": [
+                {"slug": k, "name": v["name"]} for k, v in TEST_SUITES.items()
+            ],
+        },
+    )
+
+
+def reports_list(request, archived=False):
+    _purge_expired_archived_reports()
+    status_filter = request.GET.get("status", "all").lower().strip()
+    if status_filter not in VALID_STATUS_FILTERS:
+        status_filter = "all"
+
+    all_reports = []
+    target_root = ARCHIVE_ROOT if archived else REPORTS_ROOT
+
+    if target_root.is_dir() and not target_root.is_symlink():
+        for folder in sorted(target_root.iterdir(), reverse=True):
+            if (
+                not folder.is_dir()
+                or folder.is_symlink()
+                or folder.name == ARCHIVE_ROOT.name
+                or _parse_execution_datetime(folder.name) is None
+            ):
+                continue
+            all_reports.append(_build_report_entry(folder.name, folder, archived=archived))
+
+    status_counts = {
+        "all": len(all_reports),
+        "completed": sum(1 for r in all_reports if r["status"] == "completed"),
+        "failed": sum(1 for r in all_reports if r["status"] == "failed"),
+        "stopped": sum(1 for r in all_reports if r["status"] == "stopped"),
+    }
+
+    filtered_reports = (
+        [r for r in all_reports if r["status"] == status_filter]
+        if status_filter != "all"
+        else all_reports
+    )
+
+    paginator = Paginator(filtered_reports, 10)
+    page_obj = paginator.get_page(request.GET.get("page"))
+    active_execution_id = _get_active_execution_id()
+
+    return render(
+        request,
+        "reports_list.html",
+        {
+            "reports": page_obj,
+            "page_obj": page_obj,
+            "total_reports": status_counts["all"],
+            "filtered_total": paginator.count,
+            "status_filter": status_filter,
+            "status_counts": status_counts,
+            "is_archive_tab": archived,
+            "active_tab": "bin" if archived else "active",
+            "execution_running": _is_execution_running() or active_execution_id is not None,
+            "active_execution_id": active_execution_id,
+            "sidebar_suites": [
+                {"slug": k, "name": v["name"]} for k, v in TEST_SUITES.items()
+            ],
+        },
+    )

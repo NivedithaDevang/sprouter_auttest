@@ -12,7 +12,7 @@ from django.test import SimpleTestCase
 from django.urls import reverse
 
 from automation import conftest as automation_conftest
-from qa import views as dashboard_views
+from qa import views as qa_views
 from qa.views import _get_browser_config, _get_test_cases
 
 
@@ -26,7 +26,7 @@ class DeleteTestRunTests(SimpleTestCase):
             (run_dir / "html" / "report.html").write_text("report")
             (run_dir / "screenshots" / "test.png").write_bytes(b"image")
 
-            with patch("dashboard.views.REPORTS_ROOT", reports_root):
+            with patch("qa.views.REPORTS_ROOT", reports_root):
                 response = self.client.post(
                     reverse("delete_test_run", args=[run_dir.name])
                 )
@@ -40,7 +40,7 @@ class DeleteTestRunTests(SimpleTestCase):
             run_dir = reports_root / "test_login_1"
             run_dir.mkdir(parents=True)
 
-            with patch("dashboard.views.REPORTS_ROOT", reports_root):
+            with patch("qa.views.REPORTS_ROOT", reports_root):
                 response = self.client.get(
                     reverse("delete_test_run", args=[run_dir.name])
                 )
@@ -58,7 +58,7 @@ class ScreenshotGalleryTests(SimpleTestCase):
             screenshot_path = screenshots_dir / "login_case.png"
             screenshot_path.write_bytes(b"png data")
 
-            with patch("dashboard.views.REPORTS_ROOT", reports_root):
+            with patch("qa.views.REPORTS_ROOT", reports_root):
                 response = self.client.get(
                     reverse("view_screenshots", args=["run-1"])
                 )
@@ -88,7 +88,7 @@ class PDFReportTests(SimpleTestCase):
             pdf_path.parent.mkdir(parents=True)
             pdf_path.write_bytes(b"%PDF-1.4 test")
 
-            with patch("dashboard.views.REPORTS_ROOT", reports_root):
+            with patch("qa.views.REPORTS_ROOT", reports_root):
                 response = self.client.get(
                     reverse("view_pdf_report", args=["run-1"])
                 )
@@ -116,7 +116,7 @@ class BrowserSelectionTests(SimpleTestCase):
             "1 test collected\n"
         )
         with patch(
-            "dashboard.views.subprocess.run",
+            "qa.views.subprocess.run",
             return_value=SimpleNamespace(
                 returncode=0,
                 stdout=output,
@@ -145,12 +145,12 @@ class BrowserSelectionTests(SimpleTestCase):
 
         with (
             patch(
-                "dashboard.views._get_test_cases",
+                "qa.views._get_test_cases",
                 return_value=[{"nodeid": chromium_node_id, "label": "TC01"}],
             ),
-            patch("dashboard.views._acquire_execution_lock", return_value=lock_file),
-            patch("dashboard.views.create_report_directory", return_value=report_paths),
-            patch("dashboard.views._start_test_execution") as start_execution,
+            patch("qa.views._acquire_execution_lock", return_value=lock_file),
+            patch("qa.views.create_report_directory", return_value=report_paths),
+            patch("qa.views._start_test_execution") as start_execution,
         ):
             response = self.client.post(reverse("run_login_tests"), {
                 "browser": "edge",
@@ -187,9 +187,9 @@ class SuiteExecutionButtonTests(SimpleTestCase):
             "pdf_report": report_dir / "pdf" / "report.pdf",
         }
         return (
-            patch("dashboard.views._acquire_execution_lock", return_value=object()),
-            patch("dashboard.views.create_report_directory", return_value=report_paths),
-            patch("dashboard.views._start_test_execution"),
+            patch("qa.views._acquire_execution_lock", return_value=object()),
+            patch("qa.views.create_report_directory", return_value=report_paths),
+            patch("qa.views._start_test_execution"),
         )
 
     def test_dashboard_exposes_working_forms_for_all_four_buttons(self):
@@ -244,9 +244,9 @@ class StopExecutionTests(SimpleTestCase):
             )
 
             with (
-                patch("dashboard.views.REPORTS_ROOT", reports_root),
-                patch("dashboard.views.ARCHIVE_ROOT", reports_root / "archive"),
-                patch("dashboard.views._is_execution_running", return_value=True),
+                patch("qa.views.REPORTS_ROOT", reports_root),
+                patch("qa.views.ARCHIVE_ROOT", reports_root / "archive"),
+                patch("qa.views._is_execution_running", return_value=True),
             ):
                 response = self.client.get(reverse("dashboard"))
 
@@ -274,19 +274,19 @@ class StopExecutionTests(SimpleTestCase):
             )
 
             with (
-                patch("dashboard.views.REPORTS_ROOT", reports_root),
+                patch("qa.views.REPORTS_ROOT", reports_root),
                 patch.object(
-                    dashboard_views,
+                    qa_views,
                     "_EXECUTION_PROCESSES",
                     {execution_id: process},
                 ),
                 patch.object(
-                    dashboard_views,
+                    qa_views,
                     "_STOP_REQUESTED_EXECUTIONS",
                     set(),
                 ) as stop_requested,
-                patch("dashboard.views.os.killpg") as killpg,
-                patch("dashboard.views._release_execution_lock"),
+                patch("qa.views.os.killpg") as killpg,
+                patch("qa.views._release_execution_lock"),
             ):
                 response = self.client.post(
                     reverse("stop_execution", args=[execution_id])
@@ -300,7 +300,7 @@ class StopExecutionTests(SimpleTestCase):
                     "stopping",
                 )
 
-                dashboard_views._monitor_process(
+                qa_views._monitor_process(
                     process,
                     report_dir,
                     "Login Tests",
@@ -373,9 +373,9 @@ class PytestHtmlSummaryTests(SimpleTestCase):
 class ReportRetentionTests(SimpleTestCase):
     def _patch_report_roots(self, reports_root):
         return (
-            patch("dashboard.views.REPORTS_ROOT", reports_root),
-            patch("dashboard.views.ARCHIVE_ROOT", reports_root / "archive"),
-            patch("dashboard.views._is_execution_running", return_value=False),
+            patch("qa.views.REPORTS_ROOT", reports_root),
+            patch("qa.views.ARCHIVE_ROOT", reports_root / "archive"),
+            patch("qa.views._is_execution_running", return_value=False),
         )
 
     def _create_run(self, reports_root, execution_id, age_days):

@@ -1,10 +1,16 @@
-
 import os
 import time
 import uuid
-from dotenv import load_dotenv
+from pathlib import Path
 
-load_dotenv()
+from config import settings as project_settings
+
+# Make the values in config/settings.py available to the tests.
+# Values passed by the dashboard (TARGET_ENV, uploaded CSVs) take priority.
+for _name in dir(project_settings):
+    _value = getattr(project_settings, _name)
+    if _name.isupper() and type(_value) in (str, int):
+        os.environ.setdefault(_name, str(_value))
 
 
 def _required(name):
@@ -12,7 +18,7 @@ def _required(name):
     value = os.getenv(name)
 
     if not value:
-        raise ValueError(f"{name} is missing in .env")
+        raise ValueError(f"{name} is missing in config/settings.py")
 
     return value
 
@@ -29,7 +35,7 @@ def new_mailosaur_email(prefix="test"):
     """Generate a unique Mailosaur catch-all email address."""
 
     if not MAILOSAUR_SERVER_ID:
-        raise ValueError("MAILOSAUR_SERVER_ID is missing in .env")
+        raise ValueError("MAILOSAUR_SERVER_ID is missing in config/settings.py")
 
     tag = f"{int(time.time())}_{uuid.uuid4().hex[:4]}"
 
@@ -38,20 +44,31 @@ def new_mailosaur_email(prefix="test"):
 EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 EMAIL_HOST = "smtp.sendgrid.net"
 EMAIL_HOST_USER = "apikey"
-EMAIL_HOST_PASSWORD = os.getenv("SENDGRID_API_KEY")
 EMAIL_PORT = 587
 EMAIL_USE_TLS = True
-DEFAULT_FROM_EMAIL = os.getenv("SENDGRID_FROM_EMAIL")
 
-SIGNUP_URL = _required("SIGNUP_URL")
-LOGIN_URL = _required("LOGIN_URL")
+def _csv(override_name, name):
+    """Use the CSV uploaded from the dashboard, otherwise the configured link."""
+    path = os.getenv(override_name)
+    return Path(path).as_uri() if path else _required(name)
 
-LOGIN_CSV_URL = _required("LOGIN_CSV_URL")
-INDIVIDUAL_CSV_URL = _required("INDIVIDUAL_CSV_URL")
-BUSINESS_CSV_URL = _required("BUSINESS_CSV_URL")
 
-RESET_PASSWORD_CSV_URL = _required("RESET_PASSWORD_URL")
-PASSWORD_RESET_URL = _required("PASSWORD_RESET_URL")
+TARGET_ENV = os.getenv("TARGET_ENV", "dev").strip().lower()
+
+if TARGET_ENV not in ("dev", "production"):
+    raise ValueError("TARGET_ENV must be dev or production")
+
+_SUFFIX = TARGET_ENV.upper()
+
+SIGNUP_URL = _required(f"SIGNUP_URL_{_SUFFIX}")
+LOGIN_URL = _required(f"LOGIN_URL_{_SUFFIX}")
+PASSWORD_RESET_URL = _required(f"PASSWORD_RESET_URL_{_SUFFIX}")
+
+LOGIN_CSV_URL = _csv("LOGIN_CSV_OVERRIDE", "LOGIN_CSV_URL")
+INDIVIDUAL_CSV_URL = _csv("INDIVIDUAL_CSV_OVERRIDE", "INDIVIDUAL_CSV_URL")
+BUSINESS_CSV_URL = _csv("BUSINESS_CSV_OVERRIDE", "BUSINESS_CSV_URL")
+
+RESET_PASSWORD_CSV_URL = _csv("RESET_CSV_OVERRIDE", "RESET_PASSWORD_URL")
 
 RESET_EMAIL = os.getenv("RESET_EMAIL", "").strip()
 

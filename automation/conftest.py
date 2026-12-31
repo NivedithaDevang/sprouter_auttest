@@ -23,7 +23,7 @@ if hasattr(time, "tzset"):
 
 REPORTS_ROOT = Path(__file__).resolve().parents[1] / "reports"
 
-ENVIRONMENT = "Local"
+ENVIRONMENT = os.getenv("TARGET_ENV", "Local").upper()
 BROWSER_NAME = "Google Chrome"
 EXECUTION_MODE = "Headed"
 TIMEZONE_NAME = "UTC"

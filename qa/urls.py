@@ -4,6 +4,7 @@ from . import views
 
 urlpatterns = [
     path("", views.dashboard, name="dashboard"),
+    path("tests/<slug:suite>/", views.suite_detail, name="suite_detail"),
     path("test-cases/<str:suite>/", views.test_cases, name="test_cases"),
     path("run-login-tests/", views.run_login_tests, name="run_login_tests"),
     path("run-signup-tests/", views.run_signup_tests, name="run_signup_tests"),
@@ -13,13 +14,22 @@ urlpatterns = [
     path("execution-lock-status/", views.execution_lock_status, name="execution_lock_status"),
     path("execution/<str:execution_id>/heartbeat/", views.execution_heartbeat, name="execution_heartbeat"),
     path("execution/<str:execution_id>/stop/", views.stop_execution, name="stop_execution"),
+
+    # Static report paths MUST come before reports/<str:execution_id>/
+    path("reports/", views.reports_list, {"archived": False}, name="active_reports"),
+    path("reports/archive/", views.reports_list, {"archived": True}, name="archive_reports"),
+
     path("reports/<str:execution_id>/", views.view_html_report, name="view_html_report"),
     path("reports/<str:execution_id>/pdf/", views.view_pdf_report, name="view_pdf_report"),
     path("reports/<str:execution_id>/screenshots/", views.view_screenshots, name="view_screenshots"),
     path("reports/<str:execution_id>/screenshots/<str:filename>/", views.view_screenshot, name="view_screenshot"),
     path("reports/<str:execution_id>/delete/", views.delete_test_run, name="delete_test_run"),
+    path("reports/<str:execution_id>/rerun/", views.rerun_test_run, name="rerun_test_run"),
+    path("reports/<str:execution_id>/email/", views.email_report, name="email_report"),
+
     path("archive/<str:execution_id>/restore/", views.restore_archived_report, name="restore_archived_report"),
     path("archive/<str:execution_id>/delete/", views.delete_archived_report, name="delete_archived_report"),
+
     path("download-csv/login/", views.download_login_csv, name="download_login_csv"),
     path("download-csv/signup/", views.download_signup_csv, name="download_signup_csv"),
     path("download-csv/reset/", views.download_reset_csv, name="download_reset_csv"),
@@ -27,6 +37,4 @@ urlpatterns = [
     path("download-sample/login/", views.download_login_sample_csv, name="download_login_sample_csv"),
     path("download-sample/signup/", views.download_signup_sample_csv, name="download_signup_sample_csv"),
     path("download-sample/reset/", views.download_reset_sample_csv, name="download_reset_sample_csv"),
-    path("reports/<str:execution_id>/rerun/", views.rerun_test_run, name="rerun_test_run"),
-    path("reports/<str:execution_id>/email/", views.email_report, name="email_report"),
 ]
